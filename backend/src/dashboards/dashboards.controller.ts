@@ -30,16 +30,32 @@ export class DashboardsController {
     return this.dashboardsService.getCatalog();
   }
 
+  @Get('per-api-metrics')
+  getPerApiMetrics(
+    @CurrentUser() user: any,
+    @Query('projectId') projectId?: string,
+    @Query('environmentId') environmentId?: string,
+    @Query('timeRange') timeRange?: string,
+    @Query('metric') metric?: string,
+  ) {
+    return this.dashboardsService.getPerApiGraphs(user.organizationId, {
+      projectId,
+      environmentId,
+      timeRange,
+      metric,
+    });
+  }
+
   @Post('preview')
   @HttpCode(HttpStatus.OK)
   previewQuery(@CurrentUser() user: any, @Body() dto: PreviewQueryDto) {
-    return this.dashboardsService.previewQuery(dto);
+    return this.dashboardsService.previewQuery(dto, user.organizationId);
   }
 
   @Post('metrics/query')
   @HttpCode(HttpStatus.OK)
   queryMetric(@CurrentUser() user: any, @Body() dto: PreviewQueryDto) {
-    return this.dashboardsService.previewQuery(dto);
+    return this.dashboardsService.previewQuery(dto, user.organizationId);
   }
 
   @Post()

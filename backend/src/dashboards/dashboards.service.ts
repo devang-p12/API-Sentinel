@@ -286,6 +286,7 @@ export class DashboardsService {
         const widgetTo = to;
 
         const queryFilters = {
+          organizationId,
           projectId: dashboard.projectId,
           apiId: effectiveApiId,
           environmentId: effectiveEnvironmentId,
@@ -333,18 +334,78 @@ export class DashboardsService {
     };
   }
 
-  async previewQuery(dto: PreviewQueryDto & { apiId?: string; environmentId?: string; monitorId?: string }) {
+  async previewQuery(
+    dto: PreviewQueryDto & { apiId?: string; environmentId?: string; monitorId?: string },
+    organizationId?: string,
+  ) {
     const { from, to } = this.resolveTimeWindow(dto.timeRange, dto.from, dto.to);
 
     return this.metricQueryService.query({
       metric: dto.metric,
-      filters: dto.filters,
+      organizationId,
+      filters: {
+        ...(dto.filters || {}),
+        ...(organizationId ? { organizationId } : {}),
+      },
       apiId: dto.apiId || dto.filters?.apiId,
       environmentId: dto.environmentId || dto.filters?.environmentId,
       monitorId: dto.monitorId || dto.filters?.monitorId,
       from,
       to,
+      groupBy: dto.groupBy || 'time',
     });
+  }
+
+  /**
+   * Returns individual time-series graphs for each registered API (indexed by apiId)
+   * rather than averaging all APIs into a single combined graph.
+   */
+  async getPerApiGraphs(
+    organizationId: string,
+    params?: {
+      projectId?: string;
+      environmentId?: string;
+      timeRange?: string;
+      metric?: string;
+    },
+  ) {
+    const { from, to, label } = this.resolveTimeWindow(params?.timeRange || '24h');
+    const metric = params?.metric || 'average_latency';
+
+    const apis = await this.prisma.api.findMany({
+      where: {
+        organizationId,
+        ...(params?.projectId ? { projectId: params.projectId } : {}),
+      },
+      select: { id: true, name: true, service: true },
+      orderBy: { name: 'asc' },
+    });
+
+    const seriesList = await Promise.all(
+      apis.map(async (apiItem) => {
+        const data = await this.metricQueryService.query({
+          metric,
+          organizationId,
+          apiId: apiItem.id,
+          environmentId: params?.environmentId || undefined,
+          from,
+          to,
+          groupBy: 'time',
+        });
+        return {
+          apiId: apiItem.id,
+          apiName: apiItem.name,
+          service: apiItem.service,
+          data,
+        };
+      }),
+    );
+
+    return {
+      metric,
+      timeRange: { from: from.toISOString(), to: to.toISOString(), preset: label },
+      apis: seriesList,
+    };
   }
 
   private resolveTimeWindow(preset?: string, fromStr?: string, toStr?: string) {

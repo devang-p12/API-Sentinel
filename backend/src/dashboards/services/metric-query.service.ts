@@ -438,78 +438,80 @@ export class MetricQueryService {
    * while strictly enforcing tenant / organization boundaries.
    */
   private async resolveTargetMonitors(filters?: MetricQueryFilters) {
-    const where: any = {};
+    const andConditions: any[] = [];
+    const configAndConditions: any[] = [];
 
     if (filters?.organizationId) {
-      where.organizationId = filters.organizationId;
+      andConditions.push({ organizationId: filters.organizationId });
+      configAndConditions.push({ organizationId: filters.organizationId });
     }
 
     if (filters?.projectId) {
-      where.environment = {
-        ...(where.environment || {}),
-        api: {
-          ...(where.environment?.api || {}),
-          projectId: filters.projectId,
-        },
-      };
+      andConditions.push({ environment: { api: { projectId: filters.projectId } } });
+      configAndConditions.push({ api: { projectId: filters.projectId } });
     }
 
     if (filters?.apiId) {
-      where.OR = [
-        { apiId: filters.apiId },
-        { environment: { apiId: filters.apiId } },
-      ];
+      andConditions.push({
+        OR: [{ apiId: filters.apiId }, { environment: { apiId: filters.apiId } }],
+      });
+      configAndConditions.push({ apiId: filters.apiId });
     }
 
     if (filters?.environmentId) {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(filters.environmentId);
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        filters.environmentId,
+      );
       if (isUuid) {
-        where.environmentId = filters.environmentId;
+        andConditions.push({ environmentId: filters.environmentId });
+        configAndConditions.push({ environmentId: filters.environmentId });
       } else {
-        // Common environment across services (e.g. "Production", "Staging", "Development", "UAT")
-        where.environment = {
-          ...(where.environment || {}),
-          name: { equals: filters.environmentId, mode: 'insensitive' },
-        };
+        andConditions.push({
+          environment: { name: { equals: filters.environmentId, mode: 'insensitive' } },
+        });
+        configAndConditions.push({
+          environment: { name: { equals: filters.environmentId, mode: 'insensitive' } },
+        });
       }
     }
 
     if (filters?.monitorId) {
-      where.id = filters.monitorId;
+      andConditions.push({ id: filters.monitorId });
+      configAndConditions.push({ id: filters.monitorId });
     }
 
-    const monitors = await this.prisma.monitor.findMany({ where });
+    const where = andConditions.length > 0 ? { AND: andConditions } : {};
+    const configWhere = configAndConditions.length > 0 ? { AND: configAndConditions } : {};
 
-    // Also include monitorConfigs targeting the same scope
-    const configWhere: any = {};
-    if (filters?.organizationId) configWhere.organizationId = filters.organizationId;
-    if (filters?.apiId) configWhere.apiId = filters.apiId;
-    if (filters?.environmentId) {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(filters.environmentId);
-      if (isUuid) {
-        configWhere.environmentId = filters.environmentId;
-      } else {
-        configWhere.environment = {
-          ...(configWhere.environment || {}),
-          name: { equals: filters.environmentId, mode: 'insensitive' },
-        };
+    const [monitors, configs] = await Promise.all([
+      this.prisma.monitor.findMany({ where }),
+      this.prisma.monitorConfig.findMany({ where: configWhere }),
+    ]);
+
+    const seen = new Set<string>();
+    const combined: any[] = [];
+
+    for (const m of monitors) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        combined.push(m);
       }
     }
-    if (filters?.monitorId) configWhere.id = filters.monitorId;
+    for (const c of configs) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        combined.push({
+          id: c.id,
+          name: c.name,
+          url: c.url,
+          environmentId: c.environmentId,
+          apiId: c.apiId,
+          organizationId: c.organizationId,
+        });
+      }
+    }
 
-    const configs = await this.prisma.monitorConfig.findMany({ where: configWhere });
-
-    return [
-      ...monitors,
-      ...configs.map((c) => ({
-        id: c.id,
-        name: c.name,
-        url: c.url,
-        environmentId: c.environmentId,
-        apiId: c.apiId,
-        organizationId: c.organizationId,
-      })),
-    ];
+    return combined;
   }
 
 

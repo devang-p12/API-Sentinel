@@ -298,6 +298,7 @@ model Monitor {
   @@index([apiId])
   @@index([environmentId])
   @@index([organizationId])
+  @@index([organizationId, apiId])
   @@index([isActive])
   @@map("monitors")
 }
@@ -369,6 +370,8 @@ model MonitorResult {
 
   @@index([organizationId])
   @@index([apiId])
+  @@index([apiId, timestamp(sort: Desc)])
+  @@index([organizationId, apiId, timestamp(sort: Desc)])
   @@index([environmentId])
   @@index([monitorConfigId, timestamp(sort: Desc)])
   @@index([timestamp(sort: Desc)])

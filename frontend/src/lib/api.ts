@@ -1208,6 +1208,29 @@ export const api = {
 
   // Dashboard & Custom Visualization APIs
   getMetricCatalog: () => fetchJson<MetricDefinition[]>('/dashboards/metrics/catalog'),
+  getPerApiMetrics: (params?: {
+    projectId?: string;
+    environmentId?: string;
+    timeRange?: string;
+    metric?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.projectId) q.set('projectId', params.projectId);
+    if (params?.environmentId) q.set('environmentId', params.environmentId);
+    if (params?.timeRange) q.set('timeRange', params.timeRange);
+    if (params?.metric) q.set('metric', params.metric);
+    const qs = q.toString();
+    return fetchJson<{
+      metric: string;
+      timeRange: { from: string; to: string; preset: string };
+      apis: Array<{
+        apiId: string;
+        apiName: string;
+        service: string | null;
+        data: MetricQueryResult;
+      }>;
+    }>(`/dashboards/per-api-metrics${qs ? `?${qs}` : ''}`);
+  },
   previewMetricQuery: (data: {
     metric: string;
     filters?: { projectId?: string; apiId?: string; environmentId?: string; monitorId?: string };

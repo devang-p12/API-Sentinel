@@ -1,15 +1,17 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   api,
   type DashboardDataResponse,
   type DashboardWidget,
   type MetricDefinition,
+  type MetricQueryResult,
   type Api,
   type Environment,
   type Monitor,
   type AlertRule,
 } from '@/lib/api';
+import { TimeSeriesRenderer } from '@/components/dashboards/renderers/TimeSeriesRenderer';
 import { CreateAlertRuleSheet } from '@/components/alerts/CreateAlertRuleSheet';
 import { useWorkspaceState } from '@/components/dashboards/workspace/useWorkspaceState';
 import { DashboardHeader } from '@/components/dashboards/workspace/DashboardHeader';
@@ -68,6 +70,13 @@ export function DashboardViewPage() {
   const [alertSheetOpen, setAlertSheetOpen] = useState<boolean>(false);
   const [alertDraftData, setAlertDraftData] = useState<Partial<AlertRule> | null>(null);
 
+  // Per-API Breakdown state (when viewing All APIs)
+  const [perApiMetric, setPerApiMetric] = useState<string>('average_latency');
+  const [perApiGraphs, setPerApiGraphs] = useState<
+    Array<{ apiId: string; apiName: string; service: string | null; data: MetricQueryResult }>
+  >([]);
+  const [isLoadingPerApi, setIsLoadingPerApi] = useState<boolean>(false);
+
   // Debounced layout save ref
   const saveLayoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -108,6 +117,35 @@ export function DashboardViewPage() {
       setIsLoading(false);
     }
   };
+
+  // Fetch per-API indexed graphs when All APIs is selected
+  useEffect(() => {
+    if (!dashboardData?.dashboard?.projectId || selectedApiId) {
+      setPerApiGraphs([]);
+      return;
+    }
+    let mounted = true;
+    setIsLoadingPerApi(true);
+    api
+      .getPerApiMetrics({
+        projectId: dashboardData.dashboard.projectId,
+        environmentId: selectedEnvironmentId || undefined,
+        timeRange,
+        metric: perApiMetric,
+      })
+      .then((res) => {
+        if (mounted) setPerApiGraphs(res.apis || []);
+      })
+      .catch(() => {
+        if (mounted) setPerApiGraphs([]);
+      })
+      .finally(() => {
+        if (mounted) setIsLoadingPerApi(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [dashboardData?.dashboard?.projectId, selectedApiId, selectedEnvironmentId, timeRange, perApiMetric]);
 
   // 2. Fetch/Refresh Telemetry Data
   const refreshTelemetry = useCallback(
@@ -361,10 +399,47 @@ export function DashboardViewPage() {
         }}
       />
 
+      {/* 1.5 Per-API Index Bar */}
+      {apis.length > 0 && (
+        <div className="border-b border-border bg-muted/20 px-4 sm:px-6 py-2 flex flex-wrap items-center gap-1.5 text-xs font-mono shrink-0">
+          <span className="text-[10px] uppercase tracking-wider text-muted-foreground mr-1">
+            API Index:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedApiId('')}
+            className={`px-2 py-0.5 transition-colors border ${
+              !selectedApiId
+                ? 'bg-foreground text-background border-foreground font-semibold'
+                : 'bg-background text-muted-foreground border-border hover:text-foreground'
+            }`}
+          >
+            All APIs ({apis.length})
+          </button>
+          {apis.map((a, idx) => {
+            const active = selectedApiId === a.id;
+            return (
+              <button
+                key={a.id}
+                type="button"
+                onClick={() => setSelectedApiId(a.id)}
+                className={`px-2 py-0.5 transition-colors border ${
+                  active
+                    ? 'bg-foreground text-background border-foreground font-semibold'
+                    : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                }`}
+              >
+                {idx + 1}. {a.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* 2. Main Middle Workspace: Canvas + Right Drawer */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {/* Main Canvas Scroll Area */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 min-w-0 bg-background/50 focus:outline-none">
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 min-w-0 bg-background/50 focus:outline-none space-y-6">
           <DashboardGrid
             widgets={displayedWidgets}
             isEditMode={editMode}
@@ -378,6 +453,75 @@ export function DashboardViewPage() {
             }}
             onCreateAlert={handleCreateAlertFromWidget}
           />
+
+          {/* Per-API Specific Graphs (shown when All APIs is selected so each API has its own graph instead of only an average) */}
+          {!selectedApiId && perApiGraphs.length > 0 && (
+            <div className="space-y-3 pt-4 border-t border-border">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-heading font-semibold text-foreground">
+                    Per-API Graphs ({perApiGraphs.length})
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    Individual telemetry series for each API in this project (not averaged together).
+                  </p>
+                </div>
+                <select
+                  aria-label="Select per-API graph metric"
+                  value={perApiMetric}
+                  onChange={(e) => setPerApiMetric(e.target.value)}
+                  className="h-8 px-2.5 text-xs bg-background border border-input rounded-none font-mono"
+                >
+                  <option value="average_latency">Average Latency (ms)</option>
+                  <option value="p95_latency">P95 Latency (ms)</option>
+                  <option value="availability">Availability (%)</option>
+                  <option value="error_rate">Error Rate (%)</option>
+                  <option value="request_count">Request Count</option>
+                </select>
+              </div>
+
+              {isLoadingPerApi ? (
+                <div className="p-6 text-center text-xs font-mono text-muted-foreground border border-border bg-card">
+                  Loading per-API graphs...
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {perApiGraphs.map((item, idx) => (
+                    <div key={item.apiId} className="border border-border bg-card flex flex-col">
+                      <div className="px-3.5 py-2.5 border-b border-border bg-muted/20 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[10px] font-mono text-muted-foreground">
+                            #{idx + 1}
+                          </span>
+                          <Link
+                            to={`/monitoring/apis/${item.apiId}`}
+                            className="text-xs font-semibold text-foreground hover:underline truncate"
+                          >
+                            {item.apiName}
+                          </Link>
+                          {item.service && (
+                            <span className="text-[10px] font-mono text-muted-foreground">
+                              ({item.service})
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedApiId(item.apiId)}
+                          className="text-[10px] font-mono text-muted-foreground hover:text-foreground border border-border px-2 py-0.5 bg-background shrink-0"
+                        >
+                          Focus API
+                        </button>
+                      </div>
+                      <div className="h-[200px] p-1">
+                        <TimeSeriesRenderer data={item.data} metric={perApiMetric} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </main>
 
         {/* 3. Right-Side Visualization Drawer */}
