@@ -1,373 +1,404 @@
 import { useState, useEffect, useCallback } from "react"
-import { useParams, Link } from "react-router-dom"
-import { api, type Api, type Environment, type EnvironmentType } from "@/lib/api"
+import { useParams, useSearchParams, Link } from "react-router-dom"
+import {
+  api,
+  type Api,
+  type ApiDetailsResponse,
+  type Environment,
+} from "@/lib/api"
 import { PageContainer } from "@/components/layout/PageContainer"
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card"
+import { Card, CardContent } from "@/components/ui/card"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
+  HealthStatusBadge,
+  formatRelativeTime,
+} from "@/components/common/HealthStatusBadge"
+import { ApiOverviewTab } from "@/components/apis/ApiOverviewTab"
+import { ApiEndpointsTab } from "@/components/apis/ApiEndpointsTab"
+import { ApiMonitorsTab } from "@/components/apis/ApiMonitorsTab"
+import { ApiMetricsTab } from "@/components/apis/ApiMetricsTab"
+import { ApiIncidentsTab } from "@/components/apis/ApiIncidentsTab"
+import { ApiSettingsTab } from "@/components/apis/ApiSettingsTab"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   ApiIcon,
   ArrowLeft01Icon,
-  Add01Icon,
-  Edit01Icon,
-  Delete01Icon,
+  ArrowReloadHorizontalIcon,
   FlashIcon,
   PlayIcon,
-  Activity01Icon,
 } from "@hugeicons/core-free-icons"
-import { EnvironmentFormDialog } from "@/components/environments/EnvironmentFormDialog"
-import { EditApiDialog } from "@/components/apis/EditApiDialog"
 
-const TYPE_BADGE_STYLES: Record<string, string> = {
-  DEVELOPMENT: "bg-blue-500/10 text-blue-400 border-blue-500/30",
-  UAT: "bg-purple-500/10 text-purple-400 border-purple-500/30",
-  STAGING: "bg-amber-500/10 text-amber-400 border-amber-500/30",
-  PRODUCTION: "bg-emerald-500/10 text-emerald-400 border-emerald-500/30",
-  CUSTOM: "bg-slate-500/10 text-slate-400 border-slate-500/30",
-}
+const VALID_TABS = [
+  "overview",
+  "endpoints",
+  "monitors",
+  "metrics",
+  "incidents",
+  "settings",
+] as const
+type TabKey = (typeof VALID_TABS)[number]
 
 export function ApiDetailPage() {
-  const { id } = useParams<{ id: string }>()
+  const { apiId, id } = useParams<{ apiId?: string; id?: string }>()
+  const targetApiId = apiId || id
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const rawTab = searchParams.get("tab") || "overview"
+  const activeTab: TabKey = VALID_TABS.includes(rawTab as TabKey)
+    ? (rawTab as TabKey)
+    : "overview"
+  const selectedEnvId = searchParams.get("env") || ""
+
   const [service, setService] = useState<Api | null>(null)
   const [environments, setEnvironments] = useState<Environment[]>([])
+  const [details, setDetails] = useState<ApiDetailsResponse | null>(null)
   const [isLoading, setIsLoading] = useState(true)
-  const [isFormOpen, setIsFormOpen] = useState(false)
-  const [isEditApiOpen, setIsEditApiOpen] = useState(false)
-  const [editingEnv, setEditingEnv] = useState<Environment | null>(null)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [isRefreshing, setIsRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const loadData = useCallback(async () => {
-    if (!id) return
-    try {
-      const [apiData, envsData] = await Promise.all([
-        api.getApi(id),
-        api.getApiEnvironments(id),
-      ])
-      setService(apiData)
-      setEnvironments(envsData)
-    } catch (err: any) {
-      console.error("Failed to load API details or environments:", err)
-      setError(err?.message || "Failed to load API details")
-    } finally {
-      setIsLoading(false)
-    }
-  }, [id])
+  const loadData = useCallback(
+    async (background = false) => {
+      if (!targetApiId) return
+      try {
+        if (background) {
+          setIsRefreshing(true)
+        } else {
+          setIsLoading(true)
+        }
+        setError(null)
+        const [apiData, envsData, detailsData] = await Promise.all([
+          api.getApi(targetApiId),
+          api.getApiEnvironments(targetApiId),
+          api.getApiDetails(targetApiId, selectedEnvId || undefined),
+        ])
+        setService(apiData)
+        setEnvironments(envsData)
+        setDetails(detailsData)
+      } catch (err: any) {
+        console.error("Failed to load API dashboard:", err)
+        setError(err?.message || "Failed to load API details")
+      } finally {
+        setIsLoading(false)
+        setIsRefreshing(false)
+      }
+    },
+    [targetApiId, selectedEnvId],
+  )
 
   useEffect(() => {
-    loadData()
+    loadData(false)
   }, [loadData])
 
-  const handleOpenAdd = () => {
-    setEditingEnv(null)
-    setIsFormOpen(true)
-  }
-
-  const handleOpenEdit = (env: Environment) => {
-    setEditingEnv(env)
-    setIsFormOpen(true)
-  }
-
-  const handleCreateOrUpdate = async (data: {
-    name: string
-    baseUrl: string
-    type: EnvironmentType
-    variables?: Record<string, any>
-  }) => {
-    if (!id) return
-    if (editingEnv) {
-      await api.updateEnvironment(editingEnv.id, data)
+  const handleTabChange = (nextTab: string) => {
+    const next = new URLSearchParams(searchParams)
+    if (nextTab === "overview") {
+      next.delete("tab")
     } else {
-      await api.createEnvironment(id, data)
+      next.set("tab", nextTab)
     }
-    await loadData()
+    setSearchParams(next, { replace: true })
   }
 
-  const handleUpdateApi = async (data: {
-    name: string
-    description?: string
-    service?: string
-  }) => {
-    if (!id) return
-    await api.updateApi(id, data)
-    await loadData()
+  const handleEnvironmentChange = (nextEnvId: string) => {
+    const next = new URLSearchParams(searchParams)
+    if (!nextEnvId) {
+      next.delete("env")
+    } else {
+      next.set("env", nextEnvId)
+    }
+    setSearchParams(next, { replace: true })
   }
 
-  const handleDelete = async (envId: string) => {
-    if (!window.confirm("Are you sure you want to delete this environment?")) {
-      return
-    }
-    setDeletingId(envId)
-    try {
-      await api.deleteEnvironment(envId)
-      await loadData()
-    } catch (err: any) {
-      alert(err?.message || "Failed to delete environment")
-    } finally {
-      setDeletingId(null)
-    }
-  }
+  const endpoints = details?.endpoints ?? []
+  const currentEnv =
+    details?.overview?.currentEnvironment ||
+    (selectedEnvId
+      ? environments.find((e) => e.id === selectedEnvId) || null
+      : environments[0] || null)
 
-  const probeCount = environments.reduce(
-    (sum, env) => sum + (env.monitors?.length || 0),
-    0
-  )
+  const monitoringConfig = details?.overview?.monitoringConfig
 
   return (
     <PageContainer
-      title={service ? service.name : `API: ${id || "Unknown"}`}
-      description={service?.description || "Service configuration, registered environments, and linked telemetry probes."}
+      title={details?.api.name || service?.name || `API: ${targetApiId || "Unknown"}`}
+      description={
+        details?.api.description ||
+        service?.description ||
+        "Service health telemetry, endpoint probes, historical metrics, incidents, and configuration."
+      }
       breadcrumbs={[
         { label: "Sentinel", href: "/dashboard" },
-        { label: "APIs", href: "/apis" },
-        { label: service?.name || id || "Detail" },
+        { label: "APIs", href: "/monitoring/apis" },
+        { label: details?.api.name || service?.name || targetApiId || "Detail" },
       ]}
       action={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link
-            to="/apis"
-            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
+            to="/dashboard"
+            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 rounded-none" })}
           >
             <HugeiconsIcon icon={ArrowLeft01Icon} className="size-3.5" />
-            <span>Back to APIs</span>
+            <span>Overview</span>
           </Link>
           <Button
             variant="outline"
             size="sm"
-            className="gap-1.5"
-            onClick={() => setIsEditApiOpen(true)}
+            onClick={() => loadData(true)}
+            disabled={isRefreshing}
+            className="gap-1.5 rounded-none"
           >
-            <HugeiconsIcon icon={Edit01Icon} className="size-3.5" />
-            <span>Edit API</span>
+            <HugeiconsIcon
+              icon={ArrowReloadHorizontalIcon}
+              className={`size-3.5 ${isRefreshing ? "animate-spin" : ""}`}
+            />
+            <span>Refresh</span>
           </Button>
           <Link
-            to={`/api-tester?apiId=${service?.id || id}`}
-            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
+            to={`/api-tester?apiId=${targetApiId}`}
+            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 rounded-none" })}
           >
-            <HugeiconsIcon icon={PlayIcon} className="size-3.5 text-primary" />
-            <span>Open in Tester</span>
+            <HugeiconsIcon icon={PlayIcon} className="size-3.5" />
+            <span>Tester</span>
           </Link>
           <Link
-            to={`/load-tests/new?apiId=${service?.id || id}`}
-            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5" })}
+            to={`/load-tests/new?apiId=${targetApiId}`}
+            className={buttonVariants({ variant: "outline", size: "sm", className: "gap-1.5 rounded-none" })}
           >
-            <HugeiconsIcon icon={FlashIcon} className="size-3.5 text-amber-500" />
+            <HugeiconsIcon icon={FlashIcon} className="size-3.5" />
             <span>Load Test</span>
           </Link>
-          <Button size="sm" className="gap-1.5" onClick={handleOpenAdd}>
-            <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
-            <span>Add Environment</span>
-          </Button>
         </div>
       }
     >
       <div className="space-y-6">
         {error && (
-          <div className="p-3 bg-destructive/10 border border-destructive/20 text-destructive text-xs">
-            {error}
+          <Card className="rounded-none border-destructive/40 bg-destructive/5">
+            <CardContent className="p-4 flex items-center justify-between text-xs text-destructive">
+              <span>{error}</span>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => loadData(false)}
+                className="rounded-none"
+              >
+                Retry
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
+        {isLoading && !details && (
+          <div className="p-12 text-center text-xs font-mono text-muted-foreground border border-border bg-card">
+            Loading API health dashboard...
           </div>
         )}
 
-        {isLoading && (
-          <div className="p-8 text-center text-xs text-muted-foreground border border-border bg-card/40">
-            Loading service environments...
-          </div>
-        )}
-
-        {!isLoading && service && (
+        {details && service && (
           <>
-            {/* API Identification Summary Card */}
+            {/* Service Header Metadata Card */}
             <Card className="rounded-none border-border">
-              <CardHeader className="pb-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="size-8 rounded bg-primary/10 text-primary flex items-center justify-center">
-                      <HugeiconsIcon icon={ApiIcon} className="size-4" />
+              <CardContent className="p-4 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="size-9 rounded-none border border-border bg-muted/40 flex items-center justify-center shrink-0">
+                      <HugeiconsIcon icon={ApiIcon} className="size-4 text-foreground" />
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <CardTitle className="text-base font-semibold">{service.name}</CardTitle>
-                        {service.service && (
-                          <Badge variant="secondary" className="text-[10px] font-mono">
-                            {service.service}
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-heading font-semibold text-base text-foreground">
+                          {details.api.name}
+                        </span>
+                        {details.api.service && (
+                          <Badge variant="outline" className="rounded-none text-[10px] font-mono">
+                            svc: {details.api.service}
                           </Badge>
                         )}
+                        <HealthStatusBadge status={details.overview.health} size="md" />
                       </div>
-                      <CardDescription className="text-xs font-mono">
-                        UUID: {service.id}
-                      </CardDescription>
+                      <p className="text-xs text-muted-foreground">
+                        {details.overview.healthReason}
+                      </p>
                     </div>
                   </div>
-                  <Badge variant="outline" className="font-mono text-xs">
-                    {environments.length} {environments.length === 1 ? "Environment" : "Environments"}
-                  </Badge>
+
+                  {/* Environment Scope Selector */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-mono text-muted-foreground">
+                      Environment:
+                    </span>
+                    <select
+                      aria-label="Select API environment"
+                      value={selectedEnvId}
+                      onChange={(e) => handleEnvironmentChange(e.target.value)}
+                      className="h-8 px-2.5 text-xs bg-background border border-input rounded-none font-mono"
+                    >
+                      <option value="">All Environments ({environments.length})</option>
+                      {environments.map((env) => (
+                        <option key={env.id} value={env.id}>
+                          {env.name} ({env.type || "DEV"})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-              </CardHeader>
-              <CardContent className="pt-0">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  <div className="p-3 bg-muted/30 border border-border">
-                    <span className="text-muted-foreground block text-[11px]">Environments</span>
-                    <span className="font-semibold text-foreground font-mono">
-                      {environments.length} Configured
+
+                {/* Required Header Fields Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-3 border-t border-border text-xs">
+                  <div className="p-2.5 bg-muted/20 border border-border">
+                    <span className="text-[10px] font-mono uppercase text-muted-foreground block">
+                      Base URL
+                    </span>
+                    <span
+                      className="font-mono text-xs text-foreground block truncate"
+                      title={details.overview.baseUrl || currentEnv?.baseUrl || "Not configured"}
+                    >
+                      {details.overview.baseUrl || currentEnv?.baseUrl || "Not configured"}
                     </span>
                   </div>
-                  <div className="p-3 bg-muted/30 border border-border">
-                    <span className="text-muted-foreground block text-[11px]">Linked Probes</span>
-                    <span className="font-semibold text-foreground font-mono">
-                      {probeCount} Active Monitors
+
+                  <div className="p-2.5 bg-muted/20 border border-border">
+                    <span className="text-[10px] font-mono uppercase text-muted-foreground block">
+                      Current Environment
+                    </span>
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      <span className="font-mono text-xs font-medium text-foreground">
+                        {selectedEnvId && currentEnv
+                          ? currentEnv.name
+                          : currentEnv
+                            ? `${currentEnv.name} (Primary)`
+                            : "None"}
+                      </span>
+                      {currentEnv?.type && (
+                        <Badge variant="secondary" className="rounded-none text-[9px] font-mono px-1 py-0">
+                          {currentEnv.type}
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-2.5 bg-muted/20 border border-border">
+                    <span className="text-[10px] font-mono uppercase text-muted-foreground block">
+                      Last Successful Check
+                    </span>
+                    <span
+                      className="font-mono text-xs text-emerald-500 block mt-0.5"
+                      title={
+                        details.overview.lastSuccessfulCheck
+                          ? new Date(details.overview.lastSuccessfulCheck).toLocaleString()
+                          : "No successful checks recorded"
+                      }
+                    >
+                      {formatRelativeTime(details.overview.lastSuccessfulCheck)}
                     </span>
                   </div>
-                  <div className="p-3 bg-muted/30 border border-border">
-                    <span className="text-muted-foreground block text-[11px]">Parent Project ID</span>
-                    <span className="font-semibold text-foreground font-mono">
-                      {service.projectId ? `${service.projectId.slice(0, 8)}...` : "Default"}
+
+                  <div className="p-2.5 bg-muted/20 border border-border">
+                    <span className="text-[10px] font-mono uppercase text-muted-foreground block">
+                      Last Failed Check
+                    </span>
+                    <span
+                      className={`font-mono text-xs block mt-0.5 ${
+                        details.overview.lastFailedCheck ? "text-rose-500" : "text-muted-foreground"
+                      }`}
+                      title={
+                        details.overview.lastFailedCheck
+                          ? new Date(details.overview.lastFailedCheck).toLocaleString()
+                          : "No failed checks recorded"
+                      }
+                    >
+                      {formatRelativeTime(details.overview.lastFailedCheck)}
+                    </span>
+                  </div>
+
+                  <div className="p-2.5 bg-muted/20 border border-border">
+                    <span className="text-[10px] font-mono uppercase text-muted-foreground block">
+                      Monitoring Configuration
+                    </span>
+                    <span className="font-mono text-xs text-foreground block mt-0.5">
+                      {monitoringConfig
+                        ? `${monitoringConfig.activeMonitors}/${monitoringConfig.totalMonitors} active${
+                            monitoringConfig.minIntervalSeconds
+                              ? ` · ${monitoringConfig.minIntervalSeconds}s`
+                              : ""
+                          }`
+                        : `${endpoints.length} monitors`}
                     </span>
                   </div>
                 </div>
               </CardContent>
             </Card>
 
-            {/* Environments Management Section */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold tracking-tight text-foreground font-heading">
-                    {service.name} Environments
-                  </h2>
-                  <p className="text-xs text-muted-foreground">
-                    Target deployment environments and base URLs for scheduled health checks.
-                  </p>
-                </div>
-                <Button size="sm" variant="outline" className="gap-1.5" onClick={handleOpenAdd}>
-                  <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
-                  <span>Add Environment</span>
-                </Button>
-              </div>
+            {/* 6-Tab Navigation */}
+            <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
+              <TabsList className="w-full justify-start border border-border bg-card p-1 overflow-x-auto">
+                <TabsTrigger value="overview" className="px-3 py-1.5 font-mono text-xs">
+                  Overview
+                </TabsTrigger>
+                <TabsTrigger value="endpoints" className="px-3 py-1.5 font-mono text-xs">
+                  Endpoints ({endpoints.length})
+                </TabsTrigger>
+                <TabsTrigger value="monitors" className="px-3 py-1.5 font-mono text-xs">
+                  Monitors ({endpoints.length})
+                </TabsTrigger>
+                <TabsTrigger value="metrics" className="px-3 py-1.5 font-mono text-xs">
+                  Metrics
+                </TabsTrigger>
+                <TabsTrigger value="incidents" className="px-3 py-1.5 font-mono text-xs">
+                  Incidents ({details.incidents.activeIncidents.length})
+                </TabsTrigger>
+                <TabsTrigger value="settings" className="px-3 py-1.5 font-mono text-xs">
+                  Settings
+                </TabsTrigger>
+              </TabsList>
 
-              {/* Empty State */}
-              {environments.length === 0 ? (
-                <Card className="rounded-none border-border border-dashed bg-card/30">
-                  <CardContent className="py-12 px-6 flex flex-col items-center justify-center text-center space-y-3">
-                    <div className="size-10 rounded-full bg-muted flex items-center justify-center text-muted-foreground">
-                      <HugeiconsIcon icon={ApiIcon} className="size-5" />
-                    </div>
-                    <h3 className="font-heading font-semibold text-sm text-foreground">
-                      No environments configured
-                    </h3>
-                    <p className="text-xs text-muted-foreground max-w-md">
-                      Add an environment to start monitoring this API.
-                    </p>
-                    <Button size="sm" className="mt-2 gap-1.5" onClick={handleOpenAdd}>
-                      <HugeiconsIcon icon={Add01Icon} className="size-3.5" />
-                      <span>Add Environment</span>
-                    </Button>
-                  </CardContent>
-                </Card>
-              ) : (
-                <Card className="rounded-none border-border">
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="bg-muted/40 hover:bg-muted/40">
-                        <TableHead className="w-[180px] font-mono text-xs">Name</TableHead>
-                        <TableHead className="w-[130px] font-mono text-xs">Environment Type</TableHead>
-                        <TableHead className="font-mono text-xs">Base URL</TableHead>
-                        <TableHead className="w-[120px] font-mono text-xs text-center">Probes</TableHead>
-                        <TableHead className="w-[140px] font-mono text-xs text-right">Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {environments.map((env) => {
-                        const typeStyle = env.type ? TYPE_BADGE_STYLES[env.type] : undefined
-                        return (
-                          <TableRow key={env.id} className="hover:bg-muted/30">
-                            <TableCell className="font-medium">
-                              <span className="font-medium text-foreground">{env.name}</span>
-                            </TableCell>
-                            <TableCell>
-                              {env.type ? (
-                                <Badge variant="outline" className={`text-[10px] ${typeStyle || ""}`}>
-                                  {env.type}
-                                </Badge>
-                              ) : (
-                                <span className="text-xs text-muted-foreground">—</span>
-                              )}
-                            </TableCell>
-                            <TableCell>
-                              <span className="font-mono text-xs text-muted-foreground select-all">
-                                {env.baseUrl || "—"}
-                              </span>
-                            </TableCell>
-                            <TableCell className="text-center">
-                              <Link
-                                to={`/monitors?apiId=${service.id}`}
-                                className="inline-flex items-center gap-1 hover:underline"
-                              >
-                                <Badge variant="secondary" className="text-[10px] font-mono">
-                                  <HugeiconsIcon icon={Activity01Icon} className="size-3 mr-1 text-primary" />
-                                  {env.monitors?.length || 0} Probes
-                                </Badge>
-                              </Link>
-                            </TableCell>
-                            <TableCell className="text-right">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <Button
-                                  variant="outline"
-                                  size="xs"
-                                  onClick={() => handleOpenEdit(env)}
-                                  className="h-6 px-2 gap-1 text-[11px]"
-                                >
-                                  <HugeiconsIcon icon={Edit01Icon} className="size-3" />
-                                  <span>Edit</span>
-                                </Button>
-                                <Button
-                                  variant="destructive"
-                                  size="xs"
-                                  onClick={() => handleDelete(env.id)}
-                                  disabled={deletingId === env.id}
-                                  className="h-6 px-2 gap-1 text-[11px]"
-                                >
-                                  <HugeiconsIcon icon={Delete01Icon} className="size-3" />
-                                  <span>{deletingId === env.id ? "..." : "Delete"}</span>
-                                </Button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        )
-                      })}
-                    </TableBody>
-                  </Table>
-                </Card>
-              )}
-            </div>
+              <TabsContent value="overview">
+                <ApiOverviewTab details={details} />
+              </TabsContent>
+
+              <TabsContent value="endpoints">
+                <ApiEndpointsTab
+                  endpoints={endpoints}
+                  onRefreshRequested={() => loadData(true)}
+                />
+              </TabsContent>
+
+              <TabsContent value="monitors">
+                <ApiMonitorsTab
+                  apiId={details.api.id}
+                  monitors={endpoints}
+                  onRefreshRequested={() => loadData(true)}
+                />
+              </TabsContent>
+
+              <TabsContent value="metrics">
+                <ApiMetricsTab
+                  apiId={details.api.id}
+                  environmentId={selectedEnvId || undefined}
+                  endpoints={endpoints}
+                />
+              </TabsContent>
+
+              <TabsContent value="incidents">
+                <ApiIncidentsTab
+                  apiId={details.api.id}
+                  environmentId={selectedEnvId || undefined}
+                />
+              </TabsContent>
+
+              <TabsContent value="settings">
+                <ApiSettingsTab
+                  apiRecord={service}
+                  environments={environments}
+                  endpoints={endpoints}
+                  onUpdated={() => loadData(true)}
+                />
+              </TabsContent>
+            </Tabs>
           </>
         )}
       </div>
-
-      {/* Add / Edit Environment Form Dialog */}
-      <EnvironmentFormDialog
-        open={isFormOpen}
-        onOpenChange={setIsFormOpen}
-        apiName={service?.name}
-        environment={editingEnv}
-        onSubmit={handleCreateOrUpdate}
-      />
-
-      {/* Edit API Dialog */}
-      <EditApiDialog
-        open={isEditApiOpen}
-        onOpenChange={setIsEditApiOpen}
-        apiItem={service}
-        onSubmit={handleUpdateApi}
-      />
     </PageContainer>
   )
 }

@@ -1,15 +1,35 @@
+export type ApiHealthStatusValue = 'HEALTHY' | 'DEGRADED' | 'DOWN' | 'UNKNOWN';
+
 export interface ApiOverviewMetrics {
-  health: 'HEALTHY' | 'DEGRADED' | 'DOWN';
+  health: ApiHealthStatusValue;
   healthReason: string;
   reliabilityScore: number;
   reliabilityGrade: string;
   availabilityPct: number;
+  requestSuccessRatePct?: number;
   errorRatePct: number;
   averageLatencyMs: number;
+  p50LatencyMs?: number;
   p95LatencyMs: number;
+  p99LatencyMs?: number;
+  totalChecks?: number;
   consecutiveFailures: number;
   lastSuccessfulCheck: string | null;
   lastFailedCheck: string | null;
+  baseUrl?: string | null;
+  currentEnvironment?: {
+    id: string;
+    name: string;
+    type: string;
+    baseUrl: string | null;
+  } | null;
+  monitoringConfig?: {
+    totalMonitors: number;
+    activeMonitors: number;
+    minIntervalSeconds: number | null;
+    maxTimeoutMs: number | null;
+    authTypes: string[];
+  };
 }
 
 export interface ApiPerformanceGraphs {
@@ -128,6 +148,64 @@ export interface ApiAlertsSection {
     cooldownSeconds: number;
     environmentName: string | null;
   }>;
+  recentEvents?: Array<{
+    id: string;
+    alertRuleId: string;
+    alertRuleName: string;
+    type: string;
+    severity: string;
+    message: string;
+    metricValue: number | null;
+    threshold: number | null;
+    createdAt: string;
+  }>;
+  firingInstances?: Array<{
+    id: string;
+    alertRuleId: string;
+    alertRuleName: string;
+    status: string;
+    severity: string;
+    currentValue: number | null;
+    threshold: number;
+    startedAt: string | null;
+    lastEvaluatedAt: string;
+  }>;
+}
+
+export interface ApiEndpointHealthItem {
+  id: string;
+  name: string;
+  description: string | null;
+  method: string;
+  path: string;
+  fullUrl: string;
+  environmentId: string;
+  environmentName: string;
+  environmentType: string;
+  status: ApiHealthStatusValue;
+  statusReason: string;
+  responseTimeMs: number | null;
+  averageLatencyMs: number;
+  availabilityPct: number;
+  lastExecutionAt: string | null;
+  lastStatusCode: number | null;
+  errorMessage: string | null;
+  isActive: boolean;
+  intervalSeconds: number;
+  timeoutMs: number;
+  expectedStatus: number;
+  authType: 'NONE' | 'BEARER' | 'API_KEY' | 'BASIC' | 'CUSTOM';
+  headers: Record<string, any>;
+  body: string | null;
+  nextExecutionAt: string | null;
+  recentExecutions: Array<{
+    id: string;
+    status: string;
+    statusCode: number | null;
+    responseTimeMs: number;
+    errorMessage: string | null;
+    executedAt: string;
+  }>;
 }
 
 export interface ApiEnvironmentComparisonItem {
@@ -141,7 +219,7 @@ export interface ApiEnvironmentComparisonItem {
   p95: number;
   errors: number;
   reliability: number;
-  health: 'HEALTHY' | 'DEGRADED' | 'DOWN';
+  health: ApiHealthStatusValue;
   consecutiveFailures: number;
 }
 
@@ -164,4 +242,5 @@ export interface ApiDetailsResponse {
   incidents: ApiIncidentsSection;
   alerts: ApiAlertsSection;
   environments: ApiEnvironmentComparisonItem[];
+  endpoints?: ApiEndpointHealthItem[];
 }

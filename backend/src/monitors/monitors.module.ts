@@ -28,6 +28,6 @@ import { SchemaMonitoringModule } from '../schema-monitoring/schema-monitoring.m
     MonitorExecutionService,
     MonitorWorker,
   ],
-  exports: [MonitorsService, MonitorExecutionService],
+  exports: [MonitorsService, MonitorExecutionService, MonitorSchedulerService],
 })
 export class MonitorsModule {}

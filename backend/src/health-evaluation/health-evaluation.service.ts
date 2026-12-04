@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   HealthCheckRecord,
+  HealthEvaluationOptions,
   HealthEvaluationResult,
   HealthPolicyConfig,
   HealthState,
@@ -28,10 +29,25 @@ export class HealthEvaluationService {
   evaluate(
     checks: HealthCheckRecord[],
     customPolicy?: HealthPolicyConfig,
+    options?: HealthEvaluationOptions,
   ): HealthEvaluationResult {
     const policy = resolveHealthPolicy(customPolicy);
 
     if (!checks || checks.length === 0) {
+      if (options?.treatEmptyAsUnknown) {
+        return {
+          currentState: HealthState.UNKNOWN,
+          reason: 'No valid monitoring result is available.',
+          lastSuccessfulCheck: null,
+          lastFailedCheck: null,
+          consecutiveFailures: 0,
+          consecutiveSuccesses: 0,
+          availabilityPercentage: 0,
+          averageLatencyMs: 0,
+          checksEvaluated: 0,
+          policy,
+        };
+      }
       return {
         currentState: HealthState.HEALTHY,
         reason: 'No monitoring checks recorded yet. Initializing in HEALTHY baseline state.',
@@ -186,14 +202,138 @@ export class HealthEvaluationService {
   }
 
   /**
-   * Evaluates health for a specific monitor configuration from PostgreSQL MonitorResults.
+   * Explicit service-level aggregation across monitored endpoints:
+   * - If no monitored endpoint has execution history -> UNKNOWN
+   * - If all monitored endpoints with history are DOWN -> DOWN
+   * - If any monitored endpoint with history is DOWN or DEGRADED -> DEGRADED
+   * - Otherwise (all monitored endpoints with history are HEALTHY) -> HEALTHY
+   */
+  aggregateEndpointHealths(
+    endpointResults: HealthEvaluationResult[],
+    customPolicy?: HealthPolicyConfig,
+  ): HealthEvaluationResult {
+    const policy = resolveHealthPolicy(customPolicy);
+    const evaluated = endpointResults.filter(
+      (r) => r.checksEvaluated > 0 && r.currentState !== HealthState.UNKNOWN,
+    );
+
+    if (evaluated.length === 0) {
+      return {
+        currentState: HealthState.UNKNOWN,
+        reason: 'No valid monitoring result is available across service endpoints.',
+        lastSuccessfulCheck: null,
+        lastFailedCheck: null,
+        consecutiveFailures: 0,
+        consecutiveSuccesses: 0,
+        availabilityPercentage: 0,
+        averageLatencyMs: 0,
+        checksEvaluated: 0,
+        policy,
+      };
+    }
+
+    const downEndpoints = evaluated.filter((r) => r.currentState === HealthState.DOWN);
+    const degradedEndpoints = evaluated.filter((r) => r.currentState === HealthState.DEGRADED);
+
+    let currentState: HealthState;
+    let reason: string;
+
+    if (downEndpoints.length === evaluated.length) {
+      currentState = HealthState.DOWN;
+      reason = `Service is DOWN: All ${evaluated.length} monitored endpoint(s) are failing.`;
+    } else if (downEndpoints.length > 0 || degradedEndpoints.length > 0) {
+      currentState = HealthState.DEGRADED;
+      const parts: string[] = [];
+      if (downEndpoints.length > 0) parts.push(`${downEndpoints.length} down`);
+      if (degradedEndpoints.length > 0) parts.push(`${degradedEndpoints.length} degraded`);
+      reason = `Service is DEGRADED: ${parts.join(', ')} across ${evaluated.length} monitored endpoint(s).`;
+    } else {
+      currentState = HealthState.HEALTHY;
+      reason = `Service is HEALTHY: All ${evaluated.length} monitored endpoint(s) are passing.`;
+    }
+
+    const pickLatestTimestamp = (values: Array<Date | string | null>): string | null => {
+      let latestMs = -1;
+      let latestIso: string | null = null;
+      for (const v of values) {
+        if (!v) continue;
+        const ms = new Date(v).getTime();
+        if (!isNaN(ms) && ms > latestMs) {
+          latestMs = ms;
+          latestIso = new Date(ms).toISOString();
+        }
+      }
+      return latestIso;
+    };
+
+    const availabilityPercentage = Number(
+      (
+        evaluated.reduce((sum, r) => sum + r.availabilityPercentage, 0) /
+        evaluated.length
+      ).toFixed(2),
+    );
+    const latencyItems = evaluated.filter((r) => r.averageLatencyMs > 0);
+    const averageLatencyMs =
+      latencyItems.length > 0
+        ? Math.round(
+            latencyItems.reduce((sum, r) => sum + r.averageLatencyMs, 0) /
+              latencyItems.length,
+          )
+        : 0;
+
+    return {
+      currentState,
+      reason,
+      lastSuccessfulCheck: pickLatestTimestamp(evaluated.map((r) => r.lastSuccessfulCheck)),
+      lastFailedCheck: pickLatestTimestamp(evaluated.map((r) => r.lastFailedCheck)),
+      consecutiveFailures: Math.max(...evaluated.map((r) => r.consecutiveFailures)),
+      consecutiveSuccesses: Math.min(...evaluated.map((r) => r.consecutiveSuccesses)),
+      availabilityPercentage,
+      averageLatencyMs,
+      checksEvaluated: evaluated.reduce((sum, r) => sum + r.checksEvaluated, 0),
+      policy,
+    };
+  }
+
+  /**
+   * Extracts expected HTTP status code from Monitor.assertions or MonitorConfig.
+   */
+  extractExpectedStatus(assertions: any, fallback?: number): number | undefined {
+    if (Array.isArray(assertions)) {
+      const statusAssertion = assertions.find(
+        (a: any) => a && (a.type === 'statusCode' || a.type === 'status'),
+      );
+      if (statusAssertion?.expected !== undefined) {
+        const parsed = parseInt(String(statusAssertion.expected), 10);
+        if (!isNaN(parsed)) return parsed;
+      }
+    }
+    return fallback;
+  }
+
+  /**
+   * Evaluates health for a specific monitor configuration from PostgreSQL MonitorResults or MonitorExecutions.
    */
   async evaluateMonitor(
     monitorId: string,
     organizationId?: string,
     customPolicy?: HealthPolicyConfig,
   ): Promise<HealthEvaluationResult> {
-    const policy = resolveHealthPolicy(customPolicy);
+    let resolvedPolicy = { ...customPolicy };
+    if (resolvedPolicy.expectedStatus === undefined) {
+      const mon = await this.prisma.monitor.findFirst({
+        where: { id: monitorId, ...(organizationId ? { organizationId } : {}) },
+        select: { assertions: true },
+      });
+      if (mon) {
+        const expected = this.extractExpectedStatus(mon.assertions);
+        if (expected !== undefined) {
+          resolvedPolicy.expectedStatus = expected;
+        }
+      }
+    }
+
+    const policy = resolveHealthPolicy(resolvedPolicy);
 
     // Load recent results from monitor_results
     const results = await this.prisma.monitorResult.findMany({
@@ -205,7 +345,6 @@ export class HealthEvaluationService {
       take: policy.slidingWindowSize,
     });
 
-    // Also check monitor_executions for backward compatibility if results are empty
     let checks: HealthCheckRecord[] = results.map((r) => ({
       id: r.id,
       timestamp: r.timestamp,
@@ -239,11 +378,11 @@ export class HealthEvaluationService {
       }));
     }
 
-    return this.evaluate(checks, customPolicy);
+    return this.evaluate(checks, resolvedPolicy, { treatEmptyAsUnknown: true });
   }
 
   /**
-   * Evaluates aggregated health for an API across all its environments.
+   * Evaluates aggregated health for an API across all its monitored endpoints/environments.
    */
   async evaluateApi(
     apiId: string,
@@ -251,6 +390,59 @@ export class HealthEvaluationService {
     customPolicy?: HealthPolicyConfig,
   ): Promise<HealthEvaluationResult> {
     const policy = resolveHealthPolicy(customPolicy);
+
+    const monitors = await this.prisma.monitor.findMany({
+      where: {
+        OR: [{ apiId }, { environment: { apiId } }],
+        ...(organizationId ? { organizationId } : {}),
+      },
+      select: { id: true, assertions: true },
+    });
+
+    if (monitors.length > 0) {
+      const monitorIds = monitors.map((m) => m.id);
+      const executions = await this.prisma.monitorExecution.findMany({
+        where: { monitorId: { in: monitorIds } },
+        orderBy: { executedAt: 'desc' },
+        take: Math.max(policy.slidingWindowSize * monitorIds.length, 100),
+      });
+
+      if (executions.length > 0) {
+        const execsByMonitor = new Map<string, HealthCheckRecord[]>();
+        for (const e of executions) {
+          const list = execsByMonitor.get(e.monitorId) || [];
+          if (list.length < policy.slidingWindowSize) {
+            list.push({
+              id: e.id,
+              timestamp: e.executedAt,
+              statusCode: e.statusCode,
+              latencyMs: e.responseTimeMs,
+              success: e.status === 'SUCCESS',
+              timeout: e.status === 'TIMEOUT',
+              errorMessage: e.errorMessage,
+              schemaValid: !e.errorMessage?.includes('Schema contract violation'),
+              hasBreakingSchemaChange: !!e.errorMessage?.includes('Schema contract violation'),
+            });
+            execsByMonitor.set(e.monitorId, list);
+          }
+        }
+
+        const endpointEvals = monitors.map((m) => {
+          const expectedStatus =
+            customPolicy?.expectedStatus ?? this.extractExpectedStatus(m.assertions);
+          return this.evaluate(
+            execsByMonitor.get(m.id) || [],
+            { ...customPolicy, ...(expectedStatus ? { expectedStatus } : {}) },
+            { treatEmptyAsUnknown: true },
+          );
+        });
+
+        const aggregated = this.aggregateEndpointHealths(endpointEvals, customPolicy);
+        if (aggregated.checksEvaluated > 0) {
+          return aggregated;
+        }
+      }
+    }
 
     const results = await this.prisma.monitorResult.findMany({
       where: {
@@ -274,7 +466,7 @@ export class HealthEvaluationService {
       hasBreakingSchemaChange: r.schemaValid === false,
     }));
 
-    return this.evaluate(checks, customPolicy);
+    return this.evaluate(checks, customPolicy, { treatEmptyAsUnknown: true });
   }
 
   /**
@@ -286,6 +478,59 @@ export class HealthEvaluationService {
     customPolicy?: HealthPolicyConfig,
   ): Promise<HealthEvaluationResult> {
     const policy = resolveHealthPolicy(customPolicy);
+
+    const monitors = await this.prisma.monitor.findMany({
+      where: {
+        environmentId,
+        ...(organizationId ? { organizationId } : {}),
+      },
+      select: { id: true, assertions: true },
+    });
+
+    if (monitors.length > 0) {
+      const monitorIds = monitors.map((m) => m.id);
+      const executions = await this.prisma.monitorExecution.findMany({
+        where: { monitorId: { in: monitorIds } },
+        orderBy: { executedAt: 'desc' },
+        take: Math.max(policy.slidingWindowSize * monitorIds.length, 100),
+      });
+
+      if (executions.length > 0) {
+        const execsByMonitor = new Map<string, HealthCheckRecord[]>();
+        for (const e of executions) {
+          const list = execsByMonitor.get(e.monitorId) || [];
+          if (list.length < policy.slidingWindowSize) {
+            list.push({
+              id: e.id,
+              timestamp: e.executedAt,
+              statusCode: e.statusCode,
+              latencyMs: e.responseTimeMs,
+              success: e.status === 'SUCCESS',
+              timeout: e.status === 'TIMEOUT',
+              errorMessage: e.errorMessage,
+              schemaValid: !e.errorMessage?.includes('Schema contract violation'),
+              hasBreakingSchemaChange: !!e.errorMessage?.includes('Schema contract violation'),
+            });
+            execsByMonitor.set(e.monitorId, list);
+          }
+        }
+
+        const endpointEvals = monitors.map((m) => {
+          const expectedStatus =
+            customPolicy?.expectedStatus ?? this.extractExpectedStatus(m.assertions);
+          return this.evaluate(
+            execsByMonitor.get(m.id) || [],
+            { ...customPolicy, ...(expectedStatus ? { expectedStatus } : {}) },
+            { treatEmptyAsUnknown: true },
+          );
+        });
+
+        const aggregated = this.aggregateEndpointHealths(endpointEvals, customPolicy);
+        if (aggregated.checksEvaluated > 0) {
+          return aggregated;
+        }
+      }
+    }
 
     const results = await this.prisma.monitorResult.findMany({
       where: {
@@ -305,8 +550,10 @@ export class HealthEvaluationService {
       timeout: r.timeout,
       errorType: r.errorType,
       errorMessage: r.errorMessage,
+      schemaValid: r.schemaValid,
+      hasBreakingSchemaChange: r.schemaValid === false,
     }));
 
-    return this.evaluate(checks, customPolicy);
+    return this.evaluate(checks, customPolicy, { treatEmptyAsUnknown: true });
   }
 }

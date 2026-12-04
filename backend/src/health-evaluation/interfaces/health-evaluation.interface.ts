@@ -2,6 +2,7 @@ export enum HealthState {
   HEALTHY = 'HEALTHY',
   DEGRADED = 'DEGRADED',
   DOWN = 'DOWN',
+  UNKNOWN = 'UNKNOWN',
 }
 
 export interface HealthPolicyConfig {
@@ -57,4 +58,12 @@ export interface HealthEvaluationResult {
   averageLatencyMs: number;
   checksEvaluated: number;
   policy: Required<HealthPolicyConfig>;
+}
+
+export interface HealthEvaluationOptions {
+  /**
+   * When true, empty check history resolves to HealthState.UNKNOWN rather than
+   * the legacy initial HEALTHY baseline.
+   */
+  treatEmptyAsUnknown?: boolean;
 }

@@ -92,11 +92,14 @@ export interface ReliabilityScoreRecord {
   calculatedAt: string;
 }
 
+export type HealthStatusValue = 'HEALTHY' | 'DEGRADED' | 'DOWN' | 'UNKNOWN';
+
 export interface CustomerDashboardKpis {
   totalApis: number;
   healthy: number;
   degraded: number;
   down: number;
+  unknown?: number;
   activeIncidents: number;
   averageReliability: number;
 }
@@ -107,7 +110,7 @@ export interface ApiHealthTableRow {
   service?: string | null;
   environmentId?: string | null;
   environmentName?: string | null;
-  health: 'HEALTHY' | 'DEGRADED' | 'DOWN';
+  health: HealthStatusValue;
   healthReason?: string;
   reliability: number;
   availability: number;
@@ -115,6 +118,53 @@ export interface ApiHealthTableRow {
   errorRate: number;
   consecutiveFailures: number;
   lastCheckedAt: string | null;
+}
+
+export interface HealthOverviewRow {
+  id: string;
+  rowType: 'ENDPOINT' | 'SERVICE' | 'SERVICE_UNMONITORED';
+  apiId: string;
+  apiName: string;
+  service: string | null;
+  apiHealth: HealthStatusValue;
+  serviceEndpointCount: number;
+  environmentId: string | null;
+  environmentName: string | null;
+  environmentType: string | null;
+  baseUrl: string | null;
+  monitorId: string | null;
+  monitorName: string | null;
+  isActive: boolean;
+  method: string | null;
+  endpoint: string | null;
+  status: HealthStatusValue;
+  statusReason: string;
+  responseTimeMs: number | null;
+  lastCheckedAt: string | null;
+  activeIncidents: number;
+}
+
+export interface HealthOverviewResponse {
+  summary: {
+    totalApis: number;
+    healthyApis: number;
+    degradedApis: number;
+    downApis: number;
+    unknownApis: number;
+    activeIncidents: number;
+    totalEndpoints: number;
+  };
+  facets: {
+    environments: string[];
+    methods: string[];
+  };
+  items: HealthOverviewRow[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 }
 
 export interface ReliabilityTrendPoint {
@@ -187,17 +237,35 @@ export interface CustomerDashboardSummary {
 }
 
 export interface ApiOverviewMetrics {
-  health: 'HEALTHY' | 'DEGRADED' | 'DOWN';
+  health: HealthStatusValue;
   healthReason: string;
   reliabilityScore: number;
   reliabilityGrade: string;
   availabilityPct: number;
+  requestSuccessRatePct?: number;
   errorRatePct: number;
   averageLatencyMs: number;
+  p50LatencyMs?: number;
   p95LatencyMs: number;
+  p99LatencyMs?: number;
+  totalChecks?: number;
   consecutiveFailures: number;
   lastSuccessfulCheck: string | null;
   lastFailedCheck: string | null;
+  baseUrl?: string | null;
+  currentEnvironment?: {
+    id: string;
+    name: string;
+    type: string;
+    baseUrl: string | null;
+  } | null;
+  monitoringConfig?: {
+    totalMonitors: number;
+    activeMonitors: number;
+    minIntervalSeconds: number | null;
+    maxTimeoutMs: number | null;
+    authTypes: string[];
+  };
 }
 
 export interface ApiPerformanceGraphs {
@@ -316,6 +384,99 @@ export interface ApiAlertsSection {
     cooldownSeconds: number;
     environmentName: string | null;
   }>;
+  recentEvents?: Array<{
+    id: string;
+    alertRuleId: string;
+    alertRuleName: string;
+    type: string;
+    severity: string;
+    message: string;
+    metricValue: number | null;
+    threshold: number | null;
+    createdAt: string;
+  }>;
+  firingInstances?: Array<{
+    id: string;
+    alertRuleId: string;
+    alertRuleName: string;
+    status: string;
+    severity: string;
+    currentValue: number | null;
+    threshold: number;
+    startedAt: string | null;
+    lastEvaluatedAt: string;
+  }>;
+}
+
+export interface ApiEndpointHealthItem {
+  id: string;
+  name: string;
+  description: string | null;
+  method: string;
+  path: string;
+  fullUrl: string;
+  environmentId: string;
+  environmentName: string;
+  environmentType: string;
+  status: HealthStatusValue;
+  statusReason: string;
+  responseTimeMs: number | null;
+  averageLatencyMs: number;
+  availabilityPct: number;
+  lastExecutionAt: string | null;
+  lastStatusCode: number | null;
+  errorMessage: string | null;
+  isActive: boolean;
+  intervalSeconds: number;
+  timeoutMs: number;
+  expectedStatus: number;
+  authType: 'NONE' | 'BEARER' | 'API_KEY' | 'BASIC' | 'CUSTOM';
+  headers: Record<string, any>;
+  body: string | null;
+  nextExecutionAt: string | null;
+  recentExecutions: Array<{
+    id: string;
+    status: string;
+    statusCode: number | null;
+    responseTimeMs: number;
+    errorMessage: string | null;
+    executedAt: string;
+  }>;
+}
+
+export interface ApiMetricsResponse {
+  apiId: string;
+  apiName: string;
+  range: string;
+  timeRange: { from: string; to: string };
+  environmentId: string | null;
+  monitorId: string | null;
+  metrics: {
+    requestCount: MetricQueryResult;
+    successRate: MetricQueryResult;
+    errorRate: MetricQueryResult;
+    averageLatency: MetricQueryResult;
+    p50Latency: MetricQueryResult;
+    p95Latency: MetricQueryResult;
+    p99Latency: MetricQueryResult;
+  };
+}
+
+export interface ApiIncidentsResponse {
+  apiId: string;
+  incidents: Incident[];
+  alertRules: AlertRule[];
+  alertEvents: Array<{
+    id: string;
+    alertRuleId: string;
+    type: string;
+    severity: string;
+    message: string;
+    metricValue: number | null;
+    threshold: number | null;
+    createdAt: string;
+    alertRule?: { name: string; metric: string };
+  }>;
 }
 
 export interface ApiEnvironmentComparisonItem {
@@ -329,7 +490,7 @@ export interface ApiEnvironmentComparisonItem {
   p95: number;
   errors: number;
   reliability: number;
-  health: 'HEALTHY' | 'DEGRADED' | 'DOWN';
+  health: HealthStatusValue;
   consecutiveFailures: number;
 }
 
@@ -352,6 +513,7 @@ export interface ApiDetailsResponse {
   incidents: ApiIncidentsSection;
   alerts: ApiAlertsSection;
   environments: ApiEnvironmentComparisonItem[];
+  endpoints?: ApiEndpointHealthItem[];
 }
 
 export interface Monitor {
@@ -784,7 +946,29 @@ export const api = {
     return fetchJson<Api[]>(`/apis${query}`);
   },
   getApi: (id: string) => fetchJson<Api>(`/apis/${id}`),
-  getApiDetails: (id: string) => fetchJson<ApiDetailsResponse>(`/apis/${id}/details`),
+  getApiDetails: (id: string, environmentId?: string) => {
+    const qs = environmentId ? `?environmentId=${encodeURIComponent(environmentId)}` : '';
+    return fetchJson<ApiDetailsResponse>(`/apis/${id}/details${qs}`);
+  },
+  getApiEndpoints: (id: string, environmentId?: string) => {
+    const qs = environmentId ? `?environmentId=${encodeURIComponent(environmentId)}` : '';
+    return fetchJson<ApiEndpointHealthItem[]>(`/apis/${id}/endpoints${qs}`);
+  },
+  getApiMetrics: (
+    id: string,
+    params?: { range?: string; environmentId?: string; monitorId?: string },
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.range) q.set('range', params.range);
+    if (params?.environmentId) q.set('environmentId', params.environmentId);
+    if (params?.monitorId) q.set('monitorId', params.monitorId);
+    const qs = q.toString();
+    return fetchJson<ApiMetricsResponse>(`/apis/${id}/metrics${qs ? `?${qs}` : ''}`);
+  },
+  getApiIncidents: (id: string, environmentId?: string) => {
+    const qs = environmentId ? `?environmentId=${encodeURIComponent(environmentId)}` : '';
+    return fetchJson<ApiIncidentsResponse>(`/apis/${id}/incidents${qs}`);
+  },
   createApi: (data: {
     name: string;
     description?: string;
@@ -993,6 +1177,30 @@ export const api = {
   // Customer Dashboard (Phase 10)
   getCustomerDashboardSummary: () =>
     fetchJson<CustomerDashboardSummary>('/customer-dashboard/summary'),
+  getHealthOverview: (params?: {
+    search?: string;
+    environment?: string;
+    method?: string;
+    status?: string;
+    view?: 'endpoints' | 'services';
+    sortBy?: 'responseTime' | 'lastChecked' | 'apiName' | 'status';
+    sortOrder?: 'asc' | 'desc';
+    page?: number;
+    limit?: number;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.search) q.set('search', params.search);
+    if (params?.environment) q.set('environment', params.environment);
+    if (params?.method) q.set('method', params.method);
+    if (params?.status) q.set('status', params.status);
+    if (params?.view) q.set('view', params.view);
+    if (params?.sortBy) q.set('sortBy', params.sortBy);
+    if (params?.sortOrder) q.set('sortOrder', params.sortOrder);
+    if (params?.page !== undefined) q.set('page', String(params.page));
+    if (params?.limit !== undefined) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return fetchJson<HealthOverviewResponse>(`/customer-dashboard/health-overview${qs ? `?${qs}` : ''}`);
+  },
 
   // Internal Infrastructure Health (Phase 13)
   getGrafanaHealth: () =>

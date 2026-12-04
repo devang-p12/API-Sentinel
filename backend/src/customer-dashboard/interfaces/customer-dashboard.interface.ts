@@ -3,9 +3,12 @@ export interface CustomerDashboardKpis {
   healthy: number;
   degraded: number;
   down: number;
+  unknown: number;
   activeIncidents: number;
   averageReliability: number;
 }
+
+export type HealthStatusValue = 'HEALTHY' | 'DEGRADED' | 'DOWN' | 'UNKNOWN';
 
 export interface ApiHealthTableRow {
   apiId: string;
@@ -13,7 +16,7 @@ export interface ApiHealthTableRow {
   service?: string | null;
   environmentId?: string | null;
   environmentName?: string | null;
-  health: 'HEALTHY' | 'DEGRADED' | 'DOWN';
+  health: HealthStatusValue;
   healthReason?: string;
   reliability: number;
   availability: number;
@@ -21,6 +24,53 @@ export interface ApiHealthTableRow {
   errorRate: number;
   consecutiveFailures: number;
   lastCheckedAt: string | null;
+}
+
+export interface HealthOverviewRow {
+  id: string;
+  rowType: 'ENDPOINT' | 'SERVICE' | 'SERVICE_UNMONITORED';
+  apiId: string;
+  apiName: string;
+  service: string | null;
+  apiHealth: HealthStatusValue;
+  serviceEndpointCount: number;
+  environmentId: string | null;
+  environmentName: string | null;
+  environmentType: string | null;
+  baseUrl: string | null;
+  monitorId: string | null;
+  monitorName: string | null;
+  isActive: boolean;
+  method: string | null;
+  endpoint: string | null;
+  status: HealthStatusValue;
+  statusReason: string;
+  responseTimeMs: number | null;
+  lastCheckedAt: string | null;
+  activeIncidents: number;
+}
+
+export interface HealthOverviewResponse {
+  summary: {
+    totalApis: number;
+    healthyApis: number;
+    degradedApis: number;
+    downApis: number;
+    unknownApis: number;
+    activeIncidents: number;
+    totalEndpoints: number;
+  };
+  facets: {
+    environments: string[];
+    methods: string[];
+  };
+  items: HealthOverviewRow[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 }
 
 export interface ReliabilityTrendPoint {

@@ -42,6 +42,8 @@ export function App() {
             <Route element={<AppLayout />}>
               <Route index element={<Navigate to="/dashboard" replace />} />
               <Route path="dashboard" element={<DashboardPage />} />
+              <Route path="monitoring/apis" element={<ApisPage />} />
+              <Route path="monitoring/apis/:apiId" element={<ApiDetailPage />} />
               <Route path="apis" element={<ApisPage />} />
               <Route path="apis/:id" element={<ApiDetailPage />} />
               <Route path="api-tester" element={<ApiTesterPage />} />

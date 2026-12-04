@@ -1,10 +1,16 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateProjectDto } from './dto/create-project.dto';
+import { MonitorSchedulerService } from '../monitors/scheduler/monitor-scheduler.service';
 
 @Injectable()
 export class ProjectsService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(ProjectsService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly schedulerService?: MonitorSchedulerService,
+  ) {}
 
   async create(dto: CreateProjectDto, organizationId: string) {
     return this.prisma.project.create({
@@ -57,7 +63,26 @@ export class ProjectsService {
   }
 
   async remove(id: string, organizationId: string) {
-    await this.findOne(id, organizationId);
+    const project = await this.findOne(id, organizationId);
+
+    // Unschedule any BullMQ repeatable jobs for monitors under this project's APIs
+    if (this.schedulerService) {
+      const monitorIds = (project.apis || []).flatMap((api) =>
+        (api.environments || []).flatMap((env) =>
+          (env.monitors || []).map((m) => m.id),
+        ),
+      );
+      for (const monitorId of monitorIds) {
+        try {
+          await this.schedulerService.unscheduleMonitor(monitorId);
+        } catch (err: any) {
+          this.logger.warn(
+            `Could not unschedule monitor ${monitorId} during project deletion: ${err?.message}`,
+          );
+        }
+      }
+    }
+
     return this.prisma.project.delete({
       where: { id },
     });

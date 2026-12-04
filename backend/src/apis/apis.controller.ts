@@ -50,8 +50,45 @@ export class ApisController {
   }
 
   @Get(':id/details')
-  getDetails(@CurrentUser() user: any, @Param('id') id: string) {
-    return this.apisService.getApiDetails(id, user.organizationId);
+  getDetails(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Query('environmentId') environmentId?: string,
+  ) {
+    return this.apisService.getApiDetails(id, user.organizationId, environmentId);
+  }
+
+  @Get(':id/endpoints')
+  getEndpoints(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Query('environmentId') environmentId?: string,
+  ) {
+    return this.apisService.getApiEndpoints(id, user.organizationId, environmentId);
+  }
+
+  @Get(':id/metrics')
+  getMetrics(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Query('range') range?: string,
+    @Query('environmentId') environmentId?: string,
+    @Query('monitorId') monitorId?: string,
+  ) {
+    return this.apisService.getApiMetrics(id, user.organizationId, {
+      range,
+      environmentId,
+      monitorId,
+    });
+  }
+
+  @Get(':id/incidents')
+  getIncidents(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Query('environmentId') environmentId?: string,
+  ) {
+    return this.apisService.getApiIncidents(id, user.organizationId, environmentId);
   }
 
   @Patch(':id')

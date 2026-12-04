@@ -1,11 +1,26 @@
 import { useState, useEffect, useCallback, useMemo } from "react"
-import { Link } from "react-router-dom"
-import { api, type Api, type Project, type EnvironmentType } from "@/lib/api"
+import { Link, useSearchParams } from "react-router-dom"
+import {
+  api,
+  type Api,
+  type Project,
+  type EnvironmentType,
+  type HealthOverviewRow,
+  type HealthStatusValue,
+} from "@/lib/api"
 import { PageContainer } from "@/components/layout/PageContainer"
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+} from "@/components/ui/sheet"
+import { HealthStatusBadge, formatRelativeTime } from "@/components/common/HealthStatusBadge"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   ApiIcon,
@@ -28,25 +43,62 @@ const TYPE_BADGE_STYLES: Record<EnvironmentType, string> = {
 }
 
 export function ApisPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [apis, setApis] = useState<Api[]>([])
   const [projects, setProjects] = useState<Project[]>([])
+  const [healthByApiId, setHealthByApiId] = useState<Record<string, HealthOverviewRow>>({})
   const [selectedProjectId, setSelectedProjectId] = useState<string>("all")
   const [searchQuery, setSearchQuery] = useState("")
   const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [isCreateApiOpen, setIsCreateApiOpen] = useState(false)
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false)
+  const [isManageProjectsOpen, setIsManageProjectsOpen] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null)
+  const [confirmDeleteProjectId, setConfirmDeleteProjectId] = useState<string | null>(null)
+  const [projectActionError, setProjectActionError] = useState<string | null>(null)
+
+  const statusParam = (searchParams.get("status") || "").toLowerCase()
+  const activeStatusSet = useMemo(() => {
+    return new Set(
+      statusParam
+        .split(",")
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean),
+    )
+  }, [statusParam])
+
+  const setStatusFilterParam = (nextStatus: string) => {
+    const next = new URLSearchParams(searchParams)
+    if (!nextStatus || nextStatus === "all") {
+      next.delete("status")
+    } else {
+      next.set("status", nextStatus)
+    }
+    setSearchParams(next, { replace: true })
+  }
 
   const loadData = useCallback(async () => {
     try {
-      const [apiList, projList] = await Promise.all([
+      setError(null)
+      const [apiList, projList, overviewRes] = await Promise.all([
         api.getApis(),
         api.getProjects(),
+        api.getHealthOverview({ view: "services", limit: 200 }).catch(() => null),
       ])
       setApis(apiList)
       setProjects(projList)
-    } catch (err) {
+      if (overviewRes?.items) {
+        const map: Record<string, HealthOverviewRow> = {}
+        for (const item of overviewRes.items) {
+          map[item.apiId] = item
+        }
+        setHealthByApiId(map)
+      }
+    } catch (err: any) {
       console.error("Failed to load APIs and Projects:", err)
+      setError(err?.message || "Failed to load APIs")
     } finally {
       setIsLoading(false)
     }
@@ -93,6 +145,24 @@ export function ApisPage() {
     setSelectedProjectId(newProject.id)
   }
 
+  const handleDeleteProject = async (proj: Project) => {
+    setDeletingProjectId(proj.id)
+    setProjectActionError(null)
+    try {
+      await api.deleteProject(proj.id)
+      setProjects((prev) => prev.filter((p) => p.id !== proj.id))
+      if (selectedProjectId === proj.id) {
+        setSelectedProjectId("all")
+      }
+      setConfirmDeleteProjectId(null)
+      await loadData()
+    } catch (err: any) {
+      setProjectActionError(err?.message || "Failed to delete project.")
+    } finally {
+      setDeletingProjectId(null)
+    }
+  }
+
   const filteredApis = useMemo(() => {
     return apis.filter((a) => {
       const matchesProject =
@@ -102,6 +172,11 @@ export function ApisPage() {
 
       if (!matchesProject) return false
 
+      if (activeStatusSet.size > 0) {
+        const apiHealth: HealthStatusValue = healthByApiId[a.id]?.status || "UNKNOWN"
+        if (!activeStatusSet.has(apiHealth)) return false
+      }
+
       if (!searchQuery.trim()) return true
       const q = searchQuery.toLowerCase()
       return (
@@ -110,7 +185,7 @@ export function ApisPage() {
         (a.description && a.description.toLowerCase().includes(q))
       )
     })
-  }, [apis, selectedProjectId, searchQuery])
+  }, [apis, selectedProjectId, searchQuery, activeStatusSet, healthByApiId])
 
   return (
     <PageContainer
@@ -119,6 +194,21 @@ export function ApisPage() {
       breadcrumbs={[{ label: "Sentinel", href: "/dashboard" }, { label: "APIs" }]}
       action={
         <div className="flex items-center gap-2">
+          {projects.length > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              onClick={() => {
+                setProjectActionError(null)
+                setConfirmDeleteProjectId(null)
+                setIsManageProjectsOpen(true)
+              }}
+            >
+              <HugeiconsIcon icon={Folder01Icon} className="size-3.5" />
+              <span>Manage Projects ({projects.length})</span>
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -140,6 +230,46 @@ export function ApisPage() {
       }
     >
       <div className="space-y-4">
+        {error && (
+          <div className="p-3 bg-destructive/10 border border-destructive/20 text-destructive text-xs">
+            {error}
+          </div>
+        )}
+
+        {/* Health Status Filter Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border border-border bg-card/50 p-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {[
+              { key: "all", label: "All APIs" },
+              { key: "healthy", label: "Healthy" },
+              { key: "down,degraded", label: "Issues / Degraded" },
+              { key: "degraded", label: "Degraded" },
+              { key: "down", label: "Down" },
+              { key: "unknown", label: "Unknown" },
+            ].map((opt) => {
+              const isSelected =
+                opt.key === "all" ? !statusParam : statusParam === opt.key
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setStatusFilterParam(opt.key)}
+                  className={`px-2.5 py-1 text-xs font-mono transition-colors ${
+                    isSelected
+                      ? "bg-foreground text-background font-semibold"
+                      : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              )
+            })}
+          </div>
+          <span className="text-[11px] font-mono text-muted-foreground px-1">
+            {filteredApis.length} of {apis.length} services
+          </span>
+        </div>
+
         {/* Search & Workspace Filter Bar */}
         <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
           <div className="relative flex-1 max-w-md">
@@ -175,18 +305,43 @@ export function ApisPage() {
                 const count = apis.filter((a) => a.projectId === proj.id).length
                 const isSelected = selectedProjectId === proj.id
                 return (
-                  <button
+                  <div
                     key={proj.id}
-                    onClick={() => setSelectedProjectId(proj.id)}
-                    className={`px-2 py-0.5 text-xs font-mono transition-colors flex items-center gap-1 ${
+                    className={`inline-flex items-center transition-colors ${
                       isSelected
                         ? "bg-primary text-primary-foreground font-semibold"
                         : "text-muted-foreground hover:text-foreground hover:bg-muted"
                     }`}
                   >
-                    <span>{proj.name}</span>
-                    <span className="text-[10px] opacity-70">({count})</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProjectId(proj.id)}
+                      className="px-2 py-0.5 text-xs font-mono flex items-center gap-1"
+                    >
+                      <span>{proj.name}</span>
+                      <span className="text-[10px] opacity-70">({count})</span>
+                    </button>
+                    {isSelected && (
+                      <button
+                        type="button"
+                        title={`Delete project ${proj.name}`}
+                        aria-label={`Delete project ${proj.name}`}
+                        disabled={deletingProjectId === proj.id}
+                        onClick={() => {
+                          if (
+                            window.confirm(
+                              `Delete project "${proj.name}"? This will permanently delete all APIs/services, environments, monitors, dashboards, and alert rules inside this project.`,
+                            )
+                          ) {
+                            handleDeleteProject(proj)
+                          }
+                        }}
+                        className="pr-1.5 pl-0.5 py-0.5 opacity-75 hover:opacity-100 hover:text-destructive transition-opacity"
+                      >
+                        <HugeiconsIcon icon={Delete01Icon} className="size-3" />
+                      </button>
+                    )}
+                  </div>
                 )
               })}
             </div>
@@ -240,6 +395,7 @@ export function ApisPage() {
                 onClick={() => {
                   setSearchQuery("")
                   setSelectedProjectId("all")
+                  setStatusFilterParam("all")
                 }}
               >
                 Clear Filters
@@ -253,11 +409,13 @@ export function ApisPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredApis.map((service) => {
               const envCount = service.environments?.length || 0
+              const healthRow = healthByApiId[service.id]
               const probeCount =
+                healthRow?.serviceEndpointCount ??
                 service.environments?.reduce(
                   (sum, env) => sum + (env.monitors?.length || 0),
                   0
-                ) || 0
+                ) ?? 0
 
               const projectName =
                 service.project?.name ||
@@ -266,7 +424,7 @@ export function ApisPage() {
               return (
                 <Card
                   key={service.id}
-                  className="rounded-none border-border bg-card flex flex-col justify-between hover:border-border/90 transition-colors"
+                  className="rounded-none border-border bg-card flex flex-col justify-between hover:border-foreground/40 transition-colors"
                 >
                   <CardHeader className="pb-3">
                     <div className="flex items-start justify-between gap-2">
@@ -275,9 +433,17 @@ export function ApisPage() {
                           <HugeiconsIcon icon={ApiIcon} className="size-4" />
                         </div>
                         <div className="min-w-0">
-                          <CardTitle className="text-sm font-semibold tracking-tight text-foreground truncate">
-                            {service.name}
-                          </CardTitle>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Link
+                              to={`/monitoring/apis/${service.id}`}
+                              className="hover:underline min-w-0"
+                            >
+                              <CardTitle className="text-sm font-semibold tracking-tight text-foreground truncate">
+                                {service.name}
+                              </CardTitle>
+                            </Link>
+                            <HealthStatusBadge status={healthRow?.status || "UNKNOWN"} />
+                          </div>
                           <div className="flex flex-wrap items-center gap-1.5 pt-1">
                             {service.service && (
                               <Badge
@@ -354,16 +520,45 @@ export function ApisPage() {
                       )}
                     </div>
 
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border/60 text-[11px] font-mono">
+                      <div>
+                        <span className="text-muted-foreground block text-[10px]">Latency</span>
+                        <span className="text-foreground font-medium">
+                          {healthRow?.responseTimeMs !== null && healthRow?.responseTimeMs !== undefined
+                            ? `${healthRow.responseTimeMs} ms`
+                            : "—"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px]">Last Check</span>
+                        <span className="text-foreground font-medium">
+                          {formatRelativeTime(healthRow?.lastCheckedAt)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block text-[10px]">Incidents</span>
+                        <span
+                          className={
+                            (healthRow?.activeIncidents || 0) > 0
+                              ? "text-rose-500 font-semibold"
+                              : "text-foreground font-medium"
+                          }
+                        >
+                          {healthRow?.activeIncidents || 0} open
+                        </span>
+                      </div>
+                    </div>
+
                     <div className="pt-1">
                       <Link
-                        to={`/apis/${service.id}`}
+                        to={`/monitoring/apis/${service.id}`}
                         className={buttonVariants({
                           variant: "outline",
                           size: "xs",
-                          className: "w-full justify-between gap-1",
+                          className: "w-full justify-between gap-1 rounded-none",
                         })}
                       >
-                        <span>Manage Environments</span>
+                        <span>Open API Dashboard</span>
                         <HugeiconsIcon icon={ArrowRight01Icon} className="size-3" />
                       </Link>
                     </div>
@@ -390,6 +585,98 @@ export function ApisPage() {
         onOpenChange={setIsCreateProjectOpen}
         onCreated={handleProjectCreated}
       />
+
+      {/* Manage Projects Drawer */}
+      <Sheet open={isManageProjectsOpen} onOpenChange={setIsManageProjectsOpen}>
+        <SheetContent side="right" className="w-full sm:max-w-md overflow-y-auto rounded-none p-0">
+          <SheetHeader className="p-4 border-b border-border bg-muted/20">
+            <SheetTitle className="text-sm font-semibold">
+              Manage Projects ({projects.length})
+            </SheetTitle>
+            <SheetDescription className="text-xs">
+              Deleting a project permanently cascade-deletes all APIs/services, environments, monitors, dashboards, and alert rules inside it.
+            </SheetDescription>
+          </SheetHeader>
+
+          <div className="p-4 space-y-3">
+            {projectActionError && (
+              <div className="p-2.5 bg-destructive/10 border border-destructive/20 text-destructive text-xs">
+                {projectActionError}
+              </div>
+            )}
+
+            {projects.length === 0 ? (
+              <div className="p-8 text-center text-xs text-muted-foreground border border-border border-dashed">
+                No projects exist in this organization.
+              </div>
+            ) : (
+              <div className="divide-y divide-border border border-border">
+                {projects.map((proj) => {
+                  const apiCount = apis.filter((a) => a.projectId === proj.id).length
+                  const isConfirming = confirmDeleteProjectId === proj.id
+                  const isDeleting = deletingProjectId === proj.id
+
+                  return (
+                    <div key={proj.id} className="p-3 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-foreground truncate">
+                              {proj.name}
+                            </span>
+                            <Badge variant="secondary" className="rounded-none text-[10px] font-mono">
+                              {apiCount} {apiCount === 1 ? "API" : "APIs"}
+                            </Badge>
+                          </div>
+                          {proj.description && (
+                            <p className="text-[11px] text-muted-foreground mt-0.5">
+                              {proj.description}
+                            </p>
+                          )}
+                        </div>
+
+                        {!isConfirming ? (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={isDeleting}
+                            onClick={() => setConfirmDeleteProjectId(proj.id)}
+                            className="h-7 px-2 rounded-none text-destructive hover:text-destructive gap-1 shrink-0"
+                          >
+                            <HugeiconsIcon icon={Delete01Icon} className="size-3" />
+                            <span>Delete</span>
+                          </Button>
+                        ) : (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              disabled={isDeleting}
+                              onClick={() => setConfirmDeleteProjectId(null)}
+                              className="h-7 px-2 rounded-none text-[11px]"
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              variant="destructive"
+                              size="xs"
+                              disabled={isDeleting}
+                              onClick={() => handleDeleteProject(proj)}
+                              className="h-7 px-2 rounded-none text-[11px]"
+                            >
+                              {isDeleting ? "Deleting..." : "Confirm"}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
     </PageContainer>
   )
 }

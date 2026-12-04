@@ -3,7 +3,9 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateApiDto } from './dto/create-api.dto';
 import { UpdateApiDto } from './dto/update-api.dto';
@@ -14,12 +16,19 @@ import {
   inferEnvironmentType,
 } from '../common/url-utils';
 import { HealthEvaluationService } from '../health-evaluation/health-evaluation.service';
+import {
+  HealthCheckRecord,
+  HealthState,
+} from '../health-evaluation/interfaces/health-evaluation.interface';
 import { ReliabilityScoreService } from '../reliability-score/reliability-score.service';
+import { MetricQueryService } from '../dashboards/services/metric-query.service';
 import {
   ApiAlertsSection,
   ApiContractSection,
   ApiDetailsResponse,
+  ApiEndpointHealthItem,
   ApiEnvironmentComparisonItem,
+  ApiHealthStatusValue,
   ApiIncidentsSection,
   ApiMonitoringSection,
   ApiOverviewMetrics,
@@ -33,6 +42,7 @@ export class ApisService {
     private readonly prisma: PrismaService,
     private readonly healthService: HealthEvaluationService,
     private readonly reliabilityService: ReliabilityScoreService,
+    @Optional() private readonly metricQueryService?: MetricQueryService,
   ) {}
 
   /**
@@ -258,11 +268,358 @@ export class ApisService {
   }
 
   /**
-   * Phase 11: Comprehensive API Details endpoint aggregation.
-   * Compiles Overview, Performance, Monitoring, Contract, Incidents, Alerts,
+   * Infers authentication type from monitor headers and environment variables.
+   */
+  private inferAuthType(
+    headers?: Record<string, any> | null,
+    envVars?: Record<string, any> | null,
+  ): 'NONE' | 'BEARER' | 'API_KEY' | 'BASIC' | 'CUSTOM' {
+    const merged = { ...(envVars || {}), ...(headers || {}) };
+    const keys = Object.keys(merged);
+    if (keys.length === 0) return 'NONE';
+
+    for (const k of keys) {
+      const lower = k.toLowerCase();
+      const val = String(merged[k] ?? '');
+      if (lower === 'authorization') {
+        if (val.toLowerCase().startsWith('bearer ')) return 'BEARER';
+        if (val.toLowerCase().startsWith('basic ')) return 'BASIC';
+        return 'CUSTOM';
+      }
+      if (
+        lower === 'x-api-key' ||
+        lower === 'api-key' ||
+        lower === 'apikey'
+      ) {
+        return 'API_KEY';
+      }
+    }
+    return 'CUSTOM';
+  }
+
+  /**
+   * Resolves all monitored endpoints for an API with live health & recent executions.
+   */
+  async getApiEndpoints(
+    apiId: string,
+    organizationId: string,
+    environmentId?: string,
+  ): Promise<ApiEndpointHealthItem[]> {
+    const apiRecord = await this.prisma.api.findFirst({
+      where: { id: apiId, organizationId },
+      select: { id: true },
+    });
+    if (!apiRecord) {
+      throw new NotFoundException(
+        `API with ID ${apiId} not found in this organization`,
+      );
+    }
+
+    const monitors = await this.prisma.monitor.findMany({
+      where: {
+        organizationId,
+        OR: [{ apiId }, { environment: { apiId } }],
+        ...(environmentId ? { environmentId } : {}),
+      },
+      include: {
+        environment: {
+          select: {
+            id: true,
+            name: true,
+            type: true,
+            baseUrl: true,
+            variables: true,
+          },
+        },
+      },
+      orderBy: [{ createdAt: 'asc' }],
+    });
+
+    if (monitors.length === 0) {
+      return [];
+    }
+
+    const monitorIds = monitors.map((m) => m.id);
+    const recentExecs = await this.prisma.$queryRaw<
+      Array<{
+        id: string;
+        monitorId: string;
+        status: string;
+        statusCode: number | null;
+        responseTimeMs: number;
+        errorMessage: string | null;
+        executedAt: Date;
+      }>
+    >(Prisma.sql`
+      SELECT id, monitor_id AS "monitorId", status, status_code AS "statusCode",
+             response_time_ms AS "responseTimeMs", error_message AS "errorMessage",
+             executed_at AS "executedAt"
+      FROM (
+        SELECT id, monitor_id, status, status_code, response_time_ms, error_message, executed_at,
+               ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY executed_at DESC) AS rn
+        FROM monitor_executions
+        WHERE monitor_id IN (${Prisma.join(monitorIds)})
+      ) ranked
+      WHERE rn <= 20
+      ORDER BY executed_at DESC
+    `);
+
+    const execsByMonitor = new Map<string, typeof recentExecs>();
+    for (const e of recentExecs) {
+      const list = execsByMonitor.get(e.monitorId) || [];
+      list.push(e);
+      execsByMonitor.set(e.monitorId, list);
+    }
+
+    return monitors.map((mon) => {
+      const execs = execsByMonitor.get(mon.id) || [];
+      const checks: HealthCheckRecord[] = execs.map((e) => ({
+        id: e.id,
+        timestamp: e.executedAt,
+        statusCode: e.statusCode,
+        latencyMs: e.responseTimeMs,
+        success: e.status === 'SUCCESS',
+        timeout: e.status === 'TIMEOUT',
+        errorMessage: e.errorMessage,
+        schemaValid: !e.errorMessage?.includes('Schema contract violation'),
+        hasBreakingSchemaChange: !!e.errorMessage?.includes('Schema contract violation'),
+      }));
+
+      const expectedStatus =
+        this.healthService.extractExpectedStatus(mon.assertions, 200) ?? 200;
+      const evalRes = this.healthService.evaluate(
+        checks,
+        { expectedStatus },
+        { treatEmptyAsUnknown: true },
+      );
+
+      const latest = execs[0] || null;
+      const baseUrl = sanitizeUrl(mon.environment?.baseUrl) || '';
+      const path = mon.url;
+      const fullUrl =
+        path.startsWith('http://') || path.startsWith('https://')
+          ? path
+          : baseUrl
+            ? `${baseUrl.replace(/\/+$/, '')}${path.startsWith('/') ? path : `/${path}`}`
+            : path;
+
+      let nextExecutionAt: string | null = null;
+      if (mon.isActive) {
+        const anchorMs = latest
+          ? new Date(latest.executedAt).getTime()
+          : new Date(mon.updatedAt).getTime();
+        const intervalMs = Math.max(5000, mon.intervalSeconds * 1000);
+        let nextMs = anchorMs + intervalMs;
+        const nowMs = Date.now();
+        if (nextMs < nowMs) {
+          const steps = Math.ceil((nowMs - nextMs) / intervalMs);
+          nextMs += steps * intervalMs;
+        }
+        nextExecutionAt = new Date(nextMs).toISOString();
+      }
+
+      return {
+        id: mon.id,
+        name: mon.name,
+        description: mon.description,
+        method: mon.method,
+        path,
+        fullUrl,
+        environmentId: mon.environmentId,
+        environmentName: mon.environment?.name || 'default',
+        environmentType: mon.environment?.type || 'DEVELOPMENT',
+        status: evalRes.currentState as ApiHealthStatusValue,
+        statusReason: evalRes.reason,
+        responseTimeMs: latest ? latest.responseTimeMs : null,
+        averageLatencyMs: evalRes.averageLatencyMs,
+        availabilityPct: evalRes.availabilityPercentage,
+        lastExecutionAt: latest ? new Date(latest.executedAt).toISOString() : null,
+        lastStatusCode: latest ? latest.statusCode : null,
+        errorMessage: latest?.errorMessage || null,
+        isActive: mon.isActive,
+        intervalSeconds: mon.intervalSeconds,
+        timeoutMs: mon.timeoutMs,
+        expectedStatus,
+        authType: this.inferAuthType(
+          mon.headers as Record<string, any>,
+          mon.environment?.variables as Record<string, any>,
+        ),
+        headers: (mon.headers as Record<string, any>) || {},
+        body: mon.body || null,
+        nextExecutionAt,
+        recentExecutions: execs.slice(0, 15).map((e) => ({
+          id: e.id,
+          status: e.status,
+          statusCode: e.statusCode,
+          responseTimeMs: e.responseTimeMs,
+          errorMessage: e.errorMessage,
+          executedAt: new Date(e.executedAt).toISOString(),
+        })),
+      };
+    });
+  }
+
+  /**
+   * Queries API-specific historical metrics using MetricQueryService for supported time ranges.
+   */
+  async getApiMetrics(
+    apiId: string,
+    organizationId: string,
+    params?: { range?: string; environmentId?: string; monitorId?: string },
+  ) {
+    const apiRecord = await this.prisma.api.findFirst({
+      where: { id: apiId, organizationId },
+      select: { id: true, name: true },
+    });
+    if (!apiRecord) {
+      throw new NotFoundException(
+        `API with ID ${apiId} not found in this organization`,
+      );
+    }
+
+    const range = params?.range || '24h';
+    const rangeHoursMap: Record<string, number> = {
+      '1h': 1,
+      '6h': 6,
+      '24h': 24,
+      '7d': 24 * 7,
+      '30d': 24 * 30,
+    };
+    const hours = rangeHoursMap[range] ?? 24;
+    const to = new Date();
+    const from = new Date(to.getTime() - hours * 3600 * 1000);
+
+    const queryService =
+      this.metricQueryService || new MetricQueryService(this.prisma);
+
+    const baseOpts = {
+      organizationId,
+      apiId,
+      environmentId: params?.environmentId || undefined,
+      monitorId: params?.monitorId || undefined,
+      from,
+      to,
+      groupBy: 'time',
+    };
+
+    const [
+      requestCount,
+      successRate,
+      errorRate,
+      averageLatency,
+      p50Latency,
+      p95Latency,
+      p99Latency,
+    ] = await Promise.all([
+      queryService.query({ ...baseOpts, metric: 'request_count' }),
+      queryService.query({ ...baseOpts, metric: 'success_rate' }),
+      queryService.query({ ...baseOpts, metric: 'error_rate' }),
+      queryService.query({ ...baseOpts, metric: 'average_latency' }),
+      queryService.query({ ...baseOpts, metric: 'p50_latency' }),
+      queryService.query({ ...baseOpts, metric: 'p95_latency' }),
+      queryService.query({ ...baseOpts, metric: 'p99_latency' }),
+    ]);
+
+    return {
+      apiId: apiRecord.id,
+      apiName: apiRecord.name,
+      range,
+      timeRange: {
+        from: from.toISOString(),
+        to: to.toISOString(),
+      },
+      environmentId: params?.environmentId || null,
+      monitorId: params?.monitorId || null,
+      metrics: {
+        requestCount,
+        successRate,
+        errorRate,
+        averageLatency,
+        p50Latency,
+        p95Latency,
+        p99Latency,
+      },
+    };
+  }
+
+  /**
+   * Retrieves incidents, alert rules, firing alert instances, and alert events for an API.
+   */
+  async getApiIncidents(
+    apiId: string,
+    organizationId: string,
+    environmentId?: string,
+  ) {
+    const apiRecord = await this.prisma.api.findFirst({
+      where: { id: apiId, organizationId },
+      select: { id: true, name: true },
+    });
+    if (!apiRecord) {
+      throw new NotFoundException(
+        `API with ID ${apiId} not found in this organization`,
+      );
+    }
+
+    const [incidents, alertRules] = await Promise.all([
+      this.prisma.incident.findMany({
+        where: {
+          apiId,
+          organizationId,
+          ...(environmentId ? { environmentId } : {}),
+        },
+        include: {
+          environment: { select: { id: true, name: true } },
+          _count: { select: { alerts: true, events: true } },
+        },
+        orderBy: { startedAt: 'desc' },
+        take: 50,
+      }),
+      this.prisma.alertRule.findMany({
+        where: {
+          apiId,
+          organizationId,
+          ...(environmentId ? { environmentId } : {}),
+        },
+        include: {
+          environment: { select: { id: true, name: true } },
+          instances: {
+            orderBy: { lastEvaluatedAt: 'desc' },
+            take: 10,
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    const ruleIds = alertRules.map((r) => r.id);
+    const alertEvents =
+      ruleIds.length > 0
+        ? await this.prisma.alertEvent.findMany({
+            where: { organizationId, alertRuleId: { in: ruleIds } },
+            include: { alertRule: { select: { name: true, metric: true } } },
+            orderBy: { createdAt: 'desc' },
+            take: 30,
+          })
+        : [];
+
+    return {
+      apiId: apiRecord.id,
+      incidents,
+      alertRules,
+      alertEvents,
+    };
+  }
+
+  /**
+   * Phase 11 + Application Health Dashboard: Comprehensive API Details endpoint aggregation.
+   * Compiles Overview, Performance, Monitoring, Endpoints, Contract, Incidents, Alerts,
    * and Environment Comparison for a specific API strictly scoped to organizationId.
    */
-  async getApiDetails(apiId: string, organizationId: string): Promise<ApiDetailsResponse> {
+  async getApiDetails(
+    apiId: string,
+    organizationId: string,
+    environmentId?: string,
+  ): Promise<ApiDetailsResponse> {
     const api = await this.prisma.api.findFirst({
       where: { id: apiId, organizationId },
       include: {
@@ -277,8 +634,14 @@ export class ApisService {
       throw new NotFoundException(`API with ID ${apiId} not found in this organization`);
     }
 
-    // 1. Overview Health & Reliability
-    const healthEval = await this.healthService.evaluateApi(apiId, organizationId);
+    const activeEnv = environmentId
+      ? api.environments.find((e) => e.id === environmentId) || null
+      : api.environments[0] || null;
+
+    // 1. Overview Health & Reliability (scoped to environmentId if provided)
+    const healthEval = environmentId
+      ? await this.healthService.evaluateEnvironment(environmentId, organizationId)
+      : await this.healthService.evaluateApi(apiId, organizationId);
 
     let reliabilityScoreVal = 100;
     let reliabilityGrade = 'EXCELLENT';
@@ -286,7 +649,11 @@ export class ApisService {
       const breakdown = await this.reliabilityService.calculateForApi(
         apiId,
         organizationId,
-        { limit: 50, persist: false },
+        {
+          ...(environmentId ? { environmentId } : {}),
+          limit: 50,
+          persist: false,
+        },
       );
       reliabilityScoreVal = breakdown.overallScore;
       reliabilityGrade = breakdown.grade;
@@ -295,9 +662,13 @@ export class ApisService {
       reliabilityGrade = 'EXCELLENT';
     }
 
-    // 2. Monitoring Results (last 100 checks)
+    // 2. Monitoring Results (last 100 checks, scoped if environmentId provided)
     const recentResults = await this.prisma.monitorResult.findMany({
-      where: { apiId, organizationId },
+      where: {
+        apiId,
+        organizationId,
+        ...(environmentId ? { environmentId } : {}),
+      },
       orderBy: { timestamp: 'desc' },
       take: 100,
     });
@@ -308,7 +679,9 @@ export class ApisService {
     }
 
     let avgLatency = 0;
+    let p50Latency = 0;
     let p95Latency = 0;
+    let p99Latency = 0;
     let errorRate = 0;
 
     const latencies = recentResults
@@ -318,11 +691,12 @@ export class ApisService {
 
     if (latencies.length > 0) {
       avgLatency = Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length);
-      const p95Idx = Math.min(
-        Math.ceil(latencies.length * 0.95) - 1,
-        latencies.length - 1,
-      );
+      const p50Idx = Math.min(Math.ceil(latencies.length * 0.5) - 1, latencies.length - 1);
+      const p95Idx = Math.min(Math.ceil(latencies.length * 0.95) - 1, latencies.length - 1);
+      const p99Idx = Math.min(Math.ceil(latencies.length * 0.99) - 1, latencies.length - 1);
+      p50Latency = latencies[Math.max(0, p50Idx)];
       p95Latency = latencies[Math.max(0, p95Idx)];
+      p99Latency = latencies[Math.max(0, p99Idx)];
     }
 
     if (recentResults.length > 0) {
@@ -330,15 +704,38 @@ export class ApisService {
       errorRate = parseFloat(((failures / recentResults.length) * 100).toFixed(1));
     }
 
+    const requestSuccessRatePct =
+      recentResults.length > 0
+        ? parseFloat((100 - errorRate).toFixed(1))
+        : healthEval.checksEvaluated > 0
+          ? healthEval.availabilityPercentage
+          : 0;
+
+    const endpoints = await this.getApiEndpoints(apiId, organizationId, environmentId);
+    const activeMonitorsCount = endpoints.filter((e) => e.isActive).length;
+    const minIntervalSeconds =
+      endpoints.length > 0
+        ? Math.min(...endpoints.map((e) => e.intervalSeconds))
+        : null;
+    const maxTimeoutMs =
+      endpoints.length > 0
+        ? Math.max(...endpoints.map((e) => e.timeoutMs))
+        : null;
+    const authTypes = Array.from(new Set(endpoints.map((e) => e.authType)));
+
     const overview: ApiOverviewMetrics = {
-      health: healthEval.currentState as 'HEALTHY' | 'DEGRADED' | 'DOWN',
+      health: healthEval.currentState as ApiHealthStatusValue,
       healthReason: healthEval.reason,
       reliabilityScore: reliabilityScoreVal,
       reliabilityGrade,
       availabilityPct: healthEval.availabilityPercentage,
+      requestSuccessRatePct,
       errorRatePct: errorRate,
-      averageLatencyMs: avgLatency,
+      averageLatencyMs: avgLatency || healthEval.averageLatencyMs,
+      p50LatencyMs: p50Latency,
       p95LatencyMs: p95Latency,
+      p99LatencyMs: p99Latency,
+      totalChecks: Math.max(recentResults.length, healthEval.checksEvaluated),
       consecutiveFailures: healthEval.consecutiveFailures,
       lastSuccessfulCheck: healthEval.lastSuccessfulCheck
         ? new Date(healthEval.lastSuccessfulCheck).toISOString()
@@ -346,6 +743,22 @@ export class ApisService {
       lastFailedCheck: healthEval.lastFailedCheck
         ? new Date(healthEval.lastFailedCheck).toISOString()
         : null,
+      baseUrl: activeEnv?.baseUrl ? sanitizeUrl(activeEnv.baseUrl) : null,
+      currentEnvironment: activeEnv
+        ? {
+            id: activeEnv.id,
+            name: activeEnv.name,
+            type: activeEnv.type,
+            baseUrl: sanitizeUrl(activeEnv.baseUrl),
+          }
+        : null,
+      monitoringConfig: {
+        totalMonitors: endpoints.length,
+        activeMonitors: activeMonitorsCount,
+        minIntervalSeconds,
+        maxTimeoutMs,
+        authTypes,
+      },
     };
 
     // 3. Performance Graphs (24h time buckets)
@@ -502,9 +915,27 @@ export class ApisService {
     // 7. Alerts
     const alertsRaw = await this.prisma.alertRule.findMany({
       where: { apiId, organizationId },
-      include: { environment: { select: { name: true } } },
+      include: {
+        environment: { select: { name: true } },
+        instances: {
+          where: { status: { in: ['FIRING', 'PENDING'] } },
+          orderBy: { lastEvaluatedAt: 'desc' },
+          take: 10,
+        },
+      },
       orderBy: { createdAt: 'desc' },
     });
+
+    const alertRuleIds = alertsRaw.map((a) => a.id);
+    const alertEventsRaw =
+      alertRuleIds.length > 0
+        ? await this.prisma.alertEvent.findMany({
+            where: { organizationId, alertRuleId: { in: alertRuleIds } },
+            include: { alertRule: { select: { name: true } } },
+            orderBy: { createdAt: 'desc' },
+            take: 25,
+          })
+        : [];
 
     const alerts: ApiAlertsSection = {
       configuredAlerts: alertsRaw.map((a) => ({
@@ -520,6 +951,30 @@ export class ApisService {
         cooldownSeconds: a.cooldownSeconds,
         environmentName: a.environment?.name ?? null,
       })),
+      recentEvents: alertEventsRaw.map((evt) => ({
+        id: evt.id,
+        alertRuleId: evt.alertRuleId,
+        alertRuleName: evt.alertRule?.name ?? 'Alert Rule',
+        type: evt.type,
+        severity: evt.severity,
+        message: evt.message,
+        metricValue: evt.metricValue,
+        threshold: evt.threshold,
+        createdAt: evt.createdAt.toISOString(),
+      })),
+      firingInstances: alertsRaw.flatMap((a) =>
+        (a.instances || []).map((inst) => ({
+          id: inst.id,
+          alertRuleId: a.id,
+          alertRuleName: a.name,
+          status: inst.status,
+          severity: a.severity,
+          currentValue: inst.currentValue,
+          threshold: inst.threshold,
+          startedAt: inst.startedAt ? inst.startedAt.toISOString() : null,
+          lastEvaluatedAt: inst.lastEvaluatedAt.toISOString(),
+        })),
+      ),
     };
 
     // 8. Environments & Environment Comparison
@@ -575,7 +1030,7 @@ export class ApisService {
         p95: envP95,
         errors: envErrorRate,
         reliability: envReliability,
-        health: envHealth.currentState as 'HEALTHY' | 'DEGRADED' | 'DOWN',
+        health: envHealth.currentState as ApiHealthStatusValue,
         consecutiveFailures: envHealth.consecutiveFailures,
       });
     }
@@ -599,6 +1054,7 @@ export class ApisService {
       incidents,
       alerts,
       environments: environmentsComparison,
+      endpoints,
     };
   }
 
