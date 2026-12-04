@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import type { Api, Environment } from '@/lib/api';
+import type { Api, Environment, Monitor } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { HugeiconsIcon } from '@hugeicons/react';
@@ -17,8 +17,10 @@ interface DashboardHeaderProps {
   description?: string;
   apis: Api[];
   environments: Environment[];
+  monitors?: Monitor[];
   selectedApiId: string;
   selectedEnvironmentId: string;
+  selectedMonitorId?: string;
   timeRange: string;
   autoRefreshInterval: number; // in seconds, 0 = off
   isRefreshing: boolean;
@@ -26,6 +28,7 @@ interface DashboardHeaderProps {
   saveStatus: 'saved' | 'saving' | 'error' | 'idle';
   onSelectApi: (apiId: string) => void;
   onSelectEnvironment: (environmentId: string) => void;
+  onSelectMonitor?: (monitorId: string) => void;
   onSelectTimeRange: (range: string) => void;
   onSelectAutoRefresh: (seconds: number) => void;
   onRefresh: () => void;
@@ -38,8 +41,10 @@ export function DashboardHeader({
   description,
   apis,
   environments,
+  monitors = [],
   selectedApiId,
   selectedEnvironmentId,
+  selectedMonitorId = '',
   timeRange,
   autoRefreshInterval,
   isRefreshing,
@@ -47,6 +52,7 @@ export function DashboardHeader({
   saveStatus,
   onSelectApi,
   onSelectEnvironment,
+  onSelectMonitor,
   onSelectTimeRange,
   onSelectAutoRefresh,
   onRefresh,
@@ -72,6 +78,25 @@ export function DashboardHeader({
     }
     return list;
   }, [environments, selectedApiId]);
+
+  const monitorOptions = useMemo(() => {
+    return monitors.filter((m) => {
+      if (selectedApiId && m.environment?.apiId !== selectedApiId) return false;
+      if (selectedEnvironmentId) {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          selectedEnvironmentId,
+        );
+        if (isUuid && m.environmentId !== selectedEnvironmentId) return false;
+        if (
+          !isUuid &&
+          m.environment?.name?.toLowerCase() !== selectedEnvironmentId.toLowerCase()
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [monitors, selectedApiId, selectedEnvironmentId]);
 
   return (
     <div className="border-b border-border bg-card/40 backdrop-blur-md px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -151,6 +176,25 @@ export function DashboardHeader({
             ))}
           </select>
         </div>
+
+        {/* Global Monitor Selector */}
+        {onSelectMonitor && (
+          <div className="flex items-center gap-1">
+            <select
+              value={selectedMonitorId}
+              onChange={(e) => onSelectMonitor(e.target.value)}
+              className="h-8 px-2 bg-input/20 border border-input rounded-none text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring max-w-[180px]"
+              title="Filter by Monitor"
+            >
+              <option value="">All Monitors</option>
+              {monitorOptions.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.method} {m.url})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {/* Global Time Range Selector */}
         <select

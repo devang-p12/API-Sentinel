@@ -1231,6 +1231,37 @@ export const api = {
       }>;
     }>(`/dashboards/per-api-metrics${qs ? `?${qs}` : ''}`);
   },
+  getPerMonitorMetrics: (params?: {
+    projectId?: string;
+    apiId?: string;
+    environmentId?: string;
+    timeRange?: string;
+    metric?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.projectId) q.set('projectId', params.projectId);
+    if (params?.apiId) q.set('apiId', params.apiId);
+    if (params?.environmentId) q.set('environmentId', params.environmentId);
+    if (params?.timeRange) q.set('timeRange', params.timeRange);
+    if (params?.metric) q.set('metric', params.metric);
+    const qs = q.toString();
+    return fetchJson<{
+      metric: string;
+      timeRange: { from: string; to: string; preset: string };
+      monitors: Array<{
+        monitorId: string;
+        monitorName: string;
+        method: string;
+        url: string;
+        isActive: boolean;
+        apiId: string | null;
+        apiName: string | null;
+        environmentId: string;
+        environmentName: string | null;
+        data: MetricQueryResult;
+      }>;
+    }>(`/dashboards/per-monitor-metrics${qs ? `?${qs}` : ''}`);
+  },
   previewMetricQuery: (data: {
     metric: string;
     filters?: { projectId?: string; apiId?: string; environmentId?: string; monitorId?: string };

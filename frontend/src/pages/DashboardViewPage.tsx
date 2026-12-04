@@ -12,6 +12,7 @@ import {
   type AlertRule,
 } from '@/lib/api';
 import { TimeSeriesRenderer } from '@/components/dashboards/renderers/TimeSeriesRenderer';
+import { getHttpMethodBadgeClass } from '@/components/common/HealthStatusBadge';
 import { CreateAlertRuleSheet } from '@/components/alerts/CreateAlertRuleSheet';
 import { useWorkspaceState } from '@/components/dashboards/workspace/useWorkspaceState';
 import { DashboardHeader } from '@/components/dashboards/workspace/DashboardHeader';
@@ -56,6 +57,7 @@ export function DashboardViewPage() {
   // Global filters
   const [selectedApiId, setSelectedApiId] = useState<string>('');
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<string>('');
+  const [selectedMonitorId, setSelectedMonitorId] = useState<string>('');
   const [timeRange, setTimeRange] = useState<string>('24h');
   const [autoRefreshInterval, setAutoRefreshInterval] = useState<number>(0);
 
@@ -70,10 +72,25 @@ export function DashboardViewPage() {
   const [alertSheetOpen, setAlertSheetOpen] = useState<boolean>(false);
   const [alertDraftData, setAlertDraftData] = useState<Partial<AlertRule> | null>(null);
 
-  // Per-API Breakdown state (when viewing All APIs)
+  // Per-API & Per-Monitor Breakdown state
+  const [breakdownMode, setBreakdownMode] = useState<'apis' | 'monitors'>('apis');
   const [perApiMetric, setPerApiMetric] = useState<string>('average_latency');
   const [perApiGraphs, setPerApiGraphs] = useState<
     Array<{ apiId: string; apiName: string; service: string | null; data: MetricQueryResult }>
+  >([]);
+  const [perMonitorGraphs, setPerMonitorGraphs] = useState<
+    Array<{
+      monitorId: string;
+      monitorName: string;
+      method: string;
+      url: string;
+      isActive: boolean;
+      apiId: string | null;
+      apiName: string | null;
+      environmentId: string;
+      environmentName: string | null;
+      data: MetricQueryResult;
+    }>
   >([]);
   const [isLoadingPerApi, setIsLoadingPerApi] = useState<boolean>(false);
 
@@ -98,6 +115,7 @@ export function DashboardViewPage() {
           undefined,
           selectedApiId || undefined,
           selectedEnvironmentId || undefined,
+          selectedMonitorId || undefined,
         ),
         api.getMetricCatalog().catch(() => []),
         api.getApis().catch(() => []),
@@ -118,34 +136,74 @@ export function DashboardViewPage() {
     }
   };
 
-  // Fetch per-API indexed graphs when All APIs is selected
+  // Auto-switch breakdown mode when focusing an API
   useEffect(() => {
-    if (!dashboardData?.dashboard?.projectId || selectedApiId) {
+    if (selectedApiId && breakdownMode === 'apis') {
+      setBreakdownMode('monitors');
+    }
+  }, [selectedApiId, breakdownMode]);
+
+  // Fetch per-API or per-Monitor indexed graphs
+  useEffect(() => {
+    const projectId = dashboardData?.dashboard?.projectId;
+    if (!projectId || selectedMonitorId) {
       setPerApiGraphs([]);
+      setPerMonitorGraphs([]);
       return;
     }
+
     let mounted = true;
     setIsLoadingPerApi(true);
-    api
-      .getPerApiMetrics({
-        projectId: dashboardData.dashboard.projectId,
-        environmentId: selectedEnvironmentId || undefined,
-        timeRange,
-        metric: perApiMetric,
-      })
-      .then((res) => {
-        if (mounted) setPerApiGraphs(res.apis || []);
-      })
-      .catch(() => {
-        if (mounted) setPerApiGraphs([]);
-      })
-      .finally(() => {
-        if (mounted) setIsLoadingPerApi(false);
-      });
+
+    if (breakdownMode === 'apis' && !selectedApiId) {
+      api
+        .getPerApiMetrics({
+          projectId,
+          environmentId: selectedEnvironmentId || undefined,
+          timeRange,
+          metric: perApiMetric,
+        })
+        .then((res) => {
+          if (mounted) setPerApiGraphs(res.apis || []);
+        })
+        .catch(() => {
+          if (mounted) setPerApiGraphs([]);
+        })
+        .finally(() => {
+          if (mounted) setIsLoadingPerApi(false);
+        });
+    } else {
+      api
+        .getPerMonitorMetrics({
+          projectId,
+          apiId: selectedApiId || undefined,
+          environmentId: selectedEnvironmentId || undefined,
+          timeRange,
+          metric: perApiMetric,
+        })
+        .then((res) => {
+          if (mounted) setPerMonitorGraphs(res.monitors || []);
+        })
+        .catch(() => {
+          if (mounted) setPerMonitorGraphs([]);
+        })
+        .finally(() => {
+          if (mounted) setIsLoadingPerApi(false);
+        });
+    }
+
     return () => {
       mounted = false;
     };
-  }, [dashboardData?.dashboard?.projectId, selectedApiId, selectedEnvironmentId, timeRange, perApiMetric]);
+  }, [
+    dashboardData?.dashboard?.projectId,
+    breakdownMode,
+    selectedApiId,
+    selectedEnvironmentId,
+    selectedMonitorId,
+    timeRange,
+    perApiMetric,
+  ]);
 
   // 2. Fetch/Refresh Telemetry Data
   const refreshTelemetry = useCallback(
@@ -160,6 +218,7 @@ export function DashboardViewPage() {
           undefined,
           selectedApiId || undefined,
           selectedEnvironmentId || undefined,
+          selectedMonitorId || undefined,
         );
         setDashboardData(data);
         setWidgets(data.widgets || []);
@@ -169,7 +228,7 @@ export function DashboardViewPage() {
         if (showLoadingSpinner) setIsRefreshing(false);
       }
     },
-    [id, timeRange, selectedApiId, selectedEnvironmentId],
+    [id, timeRange, selectedApiId, selectedEnvironmentId, selectedMonitorId],
   );
 
   // Trigger refresh when global time range or filters change
@@ -177,7 +236,7 @@ export function DashboardViewPage() {
     if (id && !isLoading) {
       refreshTelemetry();
     }
-  }, [id, timeRange, selectedApiId, selectedEnvironmentId, refreshTelemetry]);
+  }, [id, timeRange, selectedApiId, selectedEnvironmentId, selectedMonitorId, refreshTelemetry]);
 
   // 3. Auto Refresh Interval Handling
   useEffect(() => {
@@ -373,6 +432,26 @@ export function DashboardViewPage() {
     setAlertSheetOpen(true);
   };
 
+  // Filtered monitors for Monitor Index bar
+  const visibleMonitors = monitors.filter((m) => {
+    if (selectedApiId && m.environment?.apiId !== selectedApiId) return false;
+    if (selectedEnvironmentId) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        selectedEnvironmentId,
+      );
+      if (isUuid && m.environmentId !== selectedEnvironmentId) return false;
+      if (!isUuid && m.environment?.name?.toLowerCase() !== selectedEnvironmentId.toLowerCase()) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const handleSelectApi = (nextApiId: string) => {
+    setSelectedApiId(nextApiId);
+    setSelectedMonitorId('');
+  };
+
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-background text-foreground">
       {/* 1. Global Workspace Header */}
@@ -381,15 +460,21 @@ export function DashboardViewPage() {
         description={dashboard.description || 'API Observability and Reliability Dashboard'}
         apis={apis}
         environments={environments}
+        monitors={monitors}
         selectedApiId={selectedApiId}
         selectedEnvironmentId={selectedEnvironmentId}
+        selectedMonitorId={selectedMonitorId}
         timeRange={timeRange}
         autoRefreshInterval={autoRefreshInterval}
         isRefreshing={isRefreshing}
         isEditMode={editMode}
         saveStatus={saveStatus}
-        onSelectApi={setSelectedApiId}
-        onSelectEnvironment={setSelectedEnvironmentId}
+        onSelectApi={handleSelectApi}
+        onSelectEnvironment={(nextEnv) => {
+          setSelectedEnvironmentId(nextEnv);
+          setSelectedMonitorId('');
+        }}
+        onSelectMonitor={setSelectedMonitorId}
         onSelectTimeRange={setTimeRange}
         onSelectAutoRefresh={setAutoRefreshInterval}
         onRefresh={() => refreshTelemetry(true)}
@@ -399,7 +484,7 @@ export function DashboardViewPage() {
         }}
       />
 
-      {/* 1.5 Per-API Index Bar */}
+      {/* 1.5 Per-API & Per-Monitor Index Bars */}
       {apis.length > 0 && (
         <div className="border-b border-border bg-muted/20 px-4 sm:px-6 py-2 flex flex-wrap items-center gap-1.5 text-xs font-mono shrink-0">
           <span className="text-[10px] uppercase tracking-wider text-muted-foreground mr-1">
@@ -407,7 +492,7 @@ export function DashboardViewPage() {
           </span>
           <button
             type="button"
-            onClick={() => setSelectedApiId('')}
+            onClick={() => handleSelectApi('')}
             className={`px-2 py-0.5 transition-colors border ${
               !selectedApiId
                 ? 'bg-foreground text-background border-foreground font-semibold'
@@ -422,7 +507,7 @@ export function DashboardViewPage() {
               <button
                 key={a.id}
                 type="button"
-                onClick={() => setSelectedApiId(a.id)}
+                onClick={() => handleSelectApi(a.id)}
                 className={`px-2 py-0.5 transition-colors border ${
                   active
                     ? 'bg-foreground text-background border-foreground font-semibold'
@@ -430,6 +515,43 @@ export function DashboardViewPage() {
                 }`}
               >
                 {idx + 1}. {a.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {visibleMonitors.length > 0 && (
+        <div className="border-b border-border bg-muted/10 px-4 sm:px-6 py-1.5 flex flex-wrap items-center gap-1.5 text-xs font-mono shrink-0">
+          <span className="text-[10px] uppercase tracking-wider text-muted-foreground mr-1">
+            Monitor Index:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedMonitorId('')}
+            className={`px-2 py-0.5 transition-colors border text-[11px] ${
+              !selectedMonitorId
+                ? 'bg-foreground text-background border-foreground font-semibold'
+                : 'bg-background text-muted-foreground border-border hover:text-foreground'
+            }`}
+          >
+            All Monitors ({visibleMonitors.length})
+          </button>
+          {visibleMonitors.map((m, idx) => {
+            const active = selectedMonitorId === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setSelectedMonitorId(m.id)}
+                className={`px-2 py-0.5 transition-colors border text-[11px] ${
+                  active
+                    ? 'bg-foreground text-background border-foreground font-semibold'
+                    : 'bg-background text-muted-foreground border-border hover:text-foreground'
+                }`}
+                title={`${m.method} ${m.url}`}
+              >
+                {idx + 1}. {m.name}
               </button>
             );
           })}
@@ -454,20 +576,54 @@ export function DashboardViewPage() {
             onCreateAlert={handleCreateAlertFromWidget}
           />
 
-          {/* Per-API Specific Graphs (shown when All APIs is selected so each API has its own graph instead of only an average) */}
-          {!selectedApiId && perApiGraphs.length > 0 && (
+          {/* Per-API & Per-Monitor Specific Graphs (when no single monitor is focused) */}
+          {!selectedMonitorId && (perApiGraphs.length > 0 || perMonitorGraphs.length > 0 || isLoadingPerApi) && (
             <div className="space-y-3 pt-4 border-t border-border">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-heading font-semibold text-foreground">
-                    Per-API Graphs ({perApiGraphs.length})
-                  </h2>
-                  <p className="text-xs text-muted-foreground">
-                    Individual telemetry series for each API in this project (not averaged together).
-                  </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div>
+                    <h2 className="text-sm font-heading font-semibold text-foreground">
+                      {breakdownMode === 'apis' && !selectedApiId
+                        ? `Per-API Graphs (${perApiGraphs.length})`
+                        : `Per-Monitor Graphs (${perMonitorGraphs.length})`}
+                    </h2>
+                    <p className="text-xs text-muted-foreground">
+                      {breakdownMode === 'apis' && !selectedApiId
+                        ? 'Individual telemetry series for each API (not averaged together).'
+                        : 'Individual telemetry series for each monitor endpoint (not averaged together).'}
+                    </p>
+                  </div>
+
+                  <div className="inline-flex border border-border bg-background p-0.5 text-[11px] font-mono">
+                    {!selectedApiId && (
+                      <button
+                        type="button"
+                        onClick={() => setBreakdownMode('apis')}
+                        className={`px-2.5 py-1 transition-colors ${
+                          breakdownMode === 'apis'
+                            ? 'bg-foreground text-background font-semibold'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        By API
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setBreakdownMode('monitors')}
+                      className={`px-2.5 py-1 transition-colors ${
+                        breakdownMode === 'monitors' || selectedApiId
+                          ? 'bg-foreground text-background font-semibold'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      By Monitor
+                    </button>
+                  </div>
                 </div>
+
                 <select
-                  aria-label="Select per-API graph metric"
+                  aria-label="Select breakdown graph metric"
                   value={perApiMetric}
                   onChange={(e) => setPerApiMetric(e.target.value)}
                   className="h-8 px-2.5 text-xs bg-background border border-input rounded-none font-mono"
@@ -482,9 +638,9 @@ export function DashboardViewPage() {
 
               {isLoadingPerApi ? (
                 <div className="p-6 text-center text-xs font-mono text-muted-foreground border border-border bg-card">
-                  Loading per-API graphs...
+                  Loading individual graphs...
                 </div>
-              ) : (
+              ) : breakdownMode === 'apis' && !selectedApiId ? (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   {perApiGraphs.map((item, idx) => (
                     <div key={item.apiId} className="border border-border bg-card flex flex-col">
@@ -507,7 +663,7 @@ export function DashboardViewPage() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => setSelectedApiId(item.apiId)}
+                          onClick={() => handleSelectApi(item.apiId)}
                           className="text-[10px] font-mono text-muted-foreground hover:text-foreground border border-border px-2 py-0.5 bg-background shrink-0"
                         >
                           Focus API
@@ -515,6 +671,51 @@ export function DashboardViewPage() {
                       </div>
                       <div className="h-[200px] p-1">
                         <TimeSeriesRenderer data={item.data} metric={perApiMetric} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {perMonitorGraphs.map((mon, idx) => (
+                    <div key={mon.monitorId} className="border border-border bg-card flex flex-col">
+                      <div className="px-3.5 py-2.5 border-b border-border bg-muted/20 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                          <span className="text-[10px] font-mono text-muted-foreground">
+                            #{idx + 1}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono font-semibold px-1.5 py-0 border ${getHttpMethodBadgeClass(
+                              mon.method,
+                            )}`}
+                          >
+                            {mon.method}
+                          </span>
+                          <Link
+                            to={`/monitors/${mon.monitorId}`}
+                            className="text-xs font-semibold text-foreground hover:underline truncate"
+                          >
+                            {mon.monitorName}
+                          </Link>
+                          <span className="text-[10px] font-mono text-muted-foreground truncate">
+                            {mon.url}
+                          </span>
+                          {mon.environmentName && (
+                            <span className="text-[10px] font-mono text-muted-foreground border border-border px-1 py-0">
+                              {mon.environmentName}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMonitorId(mon.monitorId)}
+                          className="text-[10px] font-mono text-muted-foreground hover:text-foreground border border-border px-2 py-0.5 bg-background shrink-0"
+                        >
+                          Focus Monitor
+                        </button>
+                      </div>
+                      <div className="h-[200px] p-1">
+                        <TimeSeriesRenderer data={mon.data} metric={perApiMetric} />
                       </div>
                     </div>
                   ))}

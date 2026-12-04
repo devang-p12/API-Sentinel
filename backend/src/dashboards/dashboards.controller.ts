@@ -46,6 +46,24 @@ export class DashboardsController {
     });
   }
 
+  @Get('per-monitor-metrics')
+  getPerMonitorMetrics(
+    @CurrentUser() user: any,
+    @Query('projectId') projectId?: string,
+    @Query('apiId') apiId?: string,
+    @Query('environmentId') environmentId?: string,
+    @Query('timeRange') timeRange?: string,
+    @Query('metric') metric?: string,
+  ) {
+    return this.dashboardsService.getPerMonitorGraphs(user.organizationId, {
+      projectId,
+      apiId,
+      environmentId,
+      timeRange,
+      metric,
+    });
+  }
+
   @Post('preview')
   @HttpCode(HttpStatus.OK)
   previewQuery(@CurrentUser() user: any, @Body() dto: PreviewQueryDto) {

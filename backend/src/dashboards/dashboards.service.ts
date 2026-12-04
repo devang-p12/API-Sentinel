@@ -408,6 +408,92 @@ export class DashboardsService {
     };
   }
 
+  /**
+   * Returns individual time-series graphs for each monitor (indexed by monitorId)
+   * scoped by organizationId, projectId, apiId, and environmentId.
+   */
+  async getPerMonitorGraphs(
+    organizationId: string,
+    params?: {
+      projectId?: string;
+      apiId?: string;
+      environmentId?: string;
+      timeRange?: string;
+      metric?: string;
+    },
+  ) {
+    const { from, to, label } = this.resolveTimeWindow(params?.timeRange || '24h');
+    const metric = params?.metric || 'average_latency';
+
+    const andConditions: any[] = [{ organizationId }];
+    if (params?.projectId) {
+      andConditions.push({ environment: { api: { projectId: params.projectId } } });
+    }
+    if (params?.apiId) {
+      andConditions.push({
+        OR: [{ apiId: params.apiId }, { environment: { apiId: params.apiId } }],
+      });
+    }
+    if (params?.environmentId) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        params.environmentId,
+      );
+      if (isUuid) {
+        andConditions.push({ environmentId: params.environmentId });
+      } else {
+        andConditions.push({
+          environment: { name: { equals: params.environmentId, mode: 'insensitive' } },
+        });
+      }
+    }
+
+    const monitors = await this.prisma.monitor.findMany({
+      where: { AND: andConditions },
+      include: {
+        environment: {
+          select: {
+            id: true,
+            name: true,
+            apiId: true,
+            api: { select: { id: true, name: true } },
+          },
+        },
+      },
+      orderBy: [{ name: 'asc' }],
+    });
+
+    const seriesList = await Promise.all(
+      monitors.map(async (mon) => {
+        const data = await this.metricQueryService.query({
+          metric,
+          organizationId,
+          monitorId: mon.id,
+          from,
+          to,
+          groupBy: 'time',
+        });
+        return {
+          monitorId: mon.id,
+          monitorName: mon.name,
+          method: mon.method,
+          url: mon.url,
+          isActive: mon.isActive,
+          apiId: mon.apiId || mon.environment?.apiId || null,
+          apiName: mon.environment?.api?.name || null,
+          environmentId: mon.environmentId,
+          environmentName: mon.environment?.name || null,
+          data,
+        };
+      }),
+    );
+
+    return {
+      metric,
+      timeRange: { from: from.toISOString(), to: to.toISOString(), preset: label },
+      monitors: seriesList,
+    };
+  }
+
   private resolveTimeWindow(preset?: string, fromStr?: string, toStr?: string) {
     if (fromStr && toStr) {
       return {
