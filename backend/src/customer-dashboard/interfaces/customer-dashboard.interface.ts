@@ -59,6 +59,10 @@ export interface HealthOverviewResponse {
     unknownApis: number;
     activeIncidents: number;
     totalEndpoints: number;
+    healthyEndpoints: number;
+    degradedEndpoints: number;
+    downEndpoints: number;
+    unknownEndpoints: number;
   };
   facets: {
     environments: string[];

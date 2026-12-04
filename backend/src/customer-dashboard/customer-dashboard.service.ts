@@ -514,6 +514,10 @@ export class CustomerDashboardService {
     const monitorsByApi = new Map<string, typeof monitors>();
     const monitorEvalMap = new Map<string, HealthEvaluationResult>();
     const monitorLatestCheckMap = new Map<string, HealthCheckRecord | null>();
+    let healthyEndpoints = 0;
+    let degradedEndpoints = 0;
+    let downEndpoints = 0;
+    let unknownEndpoints = 0;
 
     for (const mon of monitors) {
       const resolvedApiId = mon.apiId || mon.environment?.apiId;
@@ -532,6 +536,11 @@ export class CustomerDashboardService {
       );
       monitorEvalMap.set(mon.id, evalResult);
       monitorLatestCheckMap.set(mon.id, checks.length > 0 ? checks[0] : null);
+
+      if (evalResult.currentState === HealthState.HEALTHY) healthyEndpoints++;
+      else if (evalResult.currentState === HealthState.DEGRADED) degradedEndpoints++;
+      else if (evalResult.currentState === HealthState.DOWN) downEndpoints++;
+      else unknownEndpoints++;
     }
 
     // Evaluate service-level health per API using explicit aggregation rules
@@ -806,6 +815,10 @@ export class CustomerDashboardService {
         unknownApis,
         activeIncidents: totalActiveIncidents,
         totalEndpoints: monitors.length,
+        healthyEndpoints,
+        degradedEndpoints,
+        downEndpoints,
+        unknownEndpoints,
       },
       facets: {
         environments: Array.from(envFacetSet).sort((a, b) => a.localeCompare(b)),

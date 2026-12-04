@@ -139,12 +139,13 @@ export function DashboardPage() {
 
   const summary = overview?.summary
   const totalApis = summary?.totalApis ?? 0
-  const healthyApis = summary?.healthyApis ?? 0
-  const degradedApis = summary?.degradedApis ?? 0
-  const downApis = summary?.downApis ?? 0
-  const unknownApis = summary?.unknownApis ?? 0
+  const totalEndpoints = summary?.totalEndpoints ?? 0
+  const healthyEndpoints = summary?.healthyEndpoints ?? 0
+  const degradedEndpoints = summary?.degradedEndpoints ?? 0
+  const downEndpoints = summary?.downEndpoints ?? 0
+  const unknownEndpoints = summary?.unknownEndpoints ?? 0
   const activeIncidents = summary?.activeIncidents ?? 0
-  const issuesCount = degradedApis + downApis
+  const issuesCount = degradedEndpoints + downEndpoints
 
   const rows: HealthOverviewRow[] = overview?.items ?? []
   const pagination = overview?.pagination ?? {
@@ -212,7 +213,7 @@ export function DashboardPage() {
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
                   <CardDescription className="text-xs uppercase font-mono tracking-wider">
-                    Total APIs
+                    Total Endpoints
                   </CardDescription>
                   <HugeiconsIcon
                     icon={ArrowRight01Icon}
@@ -220,14 +221,14 @@ export function DashboardPage() {
                   />
                 </div>
                 <CardTitle className="text-2xl font-bold font-mono">
-                  {isLoading && !overview ? "—" : totalApis}
+                  {isLoading && !overview ? "—" : totalEndpoints}
                 </CardTitle>
               </CardHeader>
               <CardContent>
                 <span className="text-[11px] text-muted-foreground font-mono">
-                  {totalApis > 0
-                    ? `${summary?.totalEndpoints ?? 0} monitored endpoints · ${unknownApis} unknown`
-                    : "No registered services"}
+                  {totalEndpoints > 0
+                    ? `${totalApis} registered APIs · ${unknownEndpoints} unknown`
+                    : `${totalApis} registered APIs · no endpoints`}
                 </span>
               </CardContent>
             </Card>
@@ -241,7 +242,7 @@ export function DashboardPage() {
               <CardHeader className="pb-2">
                 <div className="flex items-center justify-between">
                   <CardDescription className="text-xs uppercase font-mono tracking-wider">
-                    Healthy APIs
+                    Healthy Endpoints
                   </CardDescription>
                   <HugeiconsIcon
                     icon={ArrowRight01Icon}
@@ -249,15 +250,15 @@ export function DashboardPage() {
                   />
                 </div>
                 <CardTitle className="text-2xl font-bold font-mono text-emerald-500">
-                  {isLoading && !overview ? "—" : healthyApis}
+                  {isLoading && !overview ? "—" : healthyEndpoints}
                 </CardTitle>
               </CardHeader>
               <CardContent>
                 <span className="text-[11px] text-muted-foreground">
-                  {healthyApis > 0
+                  {healthyEndpoints > 0
                     ? "Passing all recent health probes"
-                    : totalApis > 0
-                      ? "No services currently verified healthy"
+                    : totalEndpoints > 0
+                      ? "No endpoints currently verified healthy"
                       : "Awaiting health checks"}
                 </span>
               </CardContent>
@@ -290,8 +291,8 @@ export function DashboardPage() {
               <CardContent>
                 <span className="text-[11px] text-muted-foreground font-mono">
                   {issuesCount > 0
-                    ? `${downApis} down · ${degradedApis} degraded`
-                    : "No failing or degraded services"}
+                    ? `${downEndpoints} down · ${degradedEndpoints} degraded`
+                    : "No failing or degraded endpoints"}
                 </span>
               </CardContent>
             </Card>
