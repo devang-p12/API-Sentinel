@@ -799,6 +799,15 @@ export interface MetricQueryResult {
     label?: string;
   };
   timeSeries: Array<{ timestamp: string; value: number; label?: string }>;
+  monitorSeries?: Array<{
+    monitorId: string;
+    monitorName: string;
+    method?: string;
+    url?: string;
+    latestValue: number | null;
+    avgValue: number | null;
+    points: Array<{ timestamp: string; value: number | null }>;
+  }>;
   distribution?: Array<{ category: string; count: number; percentage: number }>;
   table?: {
     columns: string[];

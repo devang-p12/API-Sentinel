@@ -48,6 +48,16 @@ export interface DistributionItem {
   percentage: number;
 }
 
+export interface MonitorTimeSeries {
+  monitorId: string;
+  monitorName: string;
+  method?: string;
+  url?: string;
+  latestValue: number | null;
+  avgValue: number | null;
+  points: TimeSeriesPoint[];
+}
+
 export interface MetricQueryResult {
   metric: string;
   metricName: string;
@@ -65,6 +75,7 @@ export interface MetricQueryResult {
     label: string;
   };
   timeSeries: TimeSeriesPoint[];
+  monitorSeries?: MonitorTimeSeries[];
   distribution?: DistributionItem[];
   table?: {
     columns: string[];
@@ -302,58 +313,83 @@ export class MetricQueryService {
 
     for (const bTime of sortedBucketTimes) {
       const b = bucketMap.get(bTime)!;
-      let val: number | null = null;
-      b.latencies.sort((a, b) => a - b);
-
-      switch (metricDef.id) {
-        case 'availability':
-        case 'success_rate':
-          val = b.total > 0 ? Number(((b.success / b.total) * 100).toFixed(2)) : null;
-          break;
-        case 'error_rate':
-          val = b.total > 0 ? Number(((b.failed / b.total) * 100).toFixed(2)) : null;
-          break;
-        case 'average_latency':
-          val = b.latencies.length > 0 ? Math.round(b.latencies.reduce((x, y) => x + y, 0) / b.latencies.length) : null;
-          break;
-        case 'p50_latency':
-          val = this.calculatePercentile(b.latencies, 50);
-          break;
-        case 'p90_latency':
-          val = this.calculatePercentile(b.latencies, 90);
-          break;
-        case 'p95_latency':
-          val = this.calculatePercentile(b.latencies, 95);
-          break;
-        case 'p99_latency':
-          val = this.calculatePercentile(b.latencies, 99);
-          break;
-        case 'min_latency':
-          val = b.latencies.length > 0 ? b.latencies[0] : null;
-          break;
-        case 'max_latency':
-          val = b.latencies.length > 0 ? b.latencies[b.latencies.length - 1] : null;
-          break;
-        case 'request_count':
-          val = b.total;
-          break;
-        case 'failure_count':
-          val = b.failed;
-          break;
-        case 'timeout_count':
-          val = b.timeouts;
-          break;
-        case 'response_size':
-          val = b.total > 0 ? Math.round(b.sizeSum / b.total) : null;
-          break;
-        default:
-          val = b.latencies.length > 0 ? Math.round(b.latencies.reduce((x, y) => x + y, 0) / b.latencies.length) : null;
-      }
+      const val = this.computeBucketMetric(metricDef.id, b);
 
       timeSeries.push({
         timestamp: new Date(bTime).toISOString(),
         value: val,
       });
+    }
+
+    // 7b. Per-Monitor Multi-Series Breakdown (for multi-monitor comparison on All APIs / All Monitors)
+    const monitorSeries: MonitorTimeSeries[] = [];
+    if (targetMonitors.length > 1) {
+      const execsByMon = new Map<string, MetricDataRecord[]>();
+      for (const exec of executions) {
+        const list = execsByMon.get(exec.monitorId) || [];
+        list.push(exec);
+        execsByMon.set(exec.monitorId, list);
+      }
+
+      for (const mon of targetMonitors) {
+        const monExecs = execsByMon.get(mon.id);
+        if (!monExecs || monExecs.length === 0) continue;
+
+        const monBuckets = new Map<
+          number,
+          { total: number; success: number; failed: number; timeouts: number; latencies: number[]; sizeSum: number }
+        >();
+        for (const exec of monExecs) {
+          const bTime = Math.floor(exec.executedAt.getTime() / bucketDurationMs) * bucketDurationMs;
+          const mb = monBuckets.get(bTime) || {
+            total: 0,
+            success: 0,
+            failed: 0,
+            timeouts: 0,
+            latencies: [],
+            sizeSum: 0,
+          };
+          mb.total++;
+          if (exec.status === 'SUCCESS') mb.success++;
+          else {
+            mb.failed++;
+            if (exec.status === 'TIMEOUT') mb.timeouts++;
+          }
+          if (exec.responseTimeMs !== null && exec.responseTimeMs !== undefined) {
+            mb.latencies.push(exec.responseTimeMs);
+          }
+          if (exec.responseSize) {
+            mb.sizeSum += exec.responseSize;
+          }
+          monBuckets.set(bTime, mb);
+        }
+
+        const monPoints: TimeSeriesPoint[] = Array.from(monBuckets.keys())
+          .sort((a, b) => a - b)
+          .map((bTime) => ({
+            timestamp: new Date(bTime).toISOString(),
+            value: this.computeBucketMetric(metricDef.id, monBuckets.get(bTime)!),
+          }));
+
+        const validVals = monPoints
+          .map((p) => p.value)
+          .filter((v): v is number => v !== null && !isNaN(v));
+        const latestValue = validVals.length > 0 ? validVals[validVals.length - 1] : null;
+        const avgValue =
+          validVals.length > 0
+            ? Number((validVals.reduce((a, b) => a + b, 0) / validVals.length).toFixed(2))
+            : null;
+
+        monitorSeries.push({
+          monitorId: mon.id,
+          monitorName: mon.name,
+          method: (mon as any).method,
+          url: mon.url,
+          latestValue,
+          avgValue,
+          points: monPoints,
+        });
+      }
     }
 
     // 8. Distribution Generation (for bar/pie charts)
@@ -425,6 +461,7 @@ export class MetricQueryService {
         label: formattedLabel,
       },
       timeSeries,
+      ...(monitorSeries.length > 0 ? { monitorSeries } : {}),
       distribution,
       table: {
         columns: ['Monitor', 'URL', 'Checks', 'Availability', 'Avg Latency', 'P95 Latency', 'Status'],
@@ -503,6 +540,7 @@ export class MetricQueryService {
         combined.push({
           id: c.id,
           name: c.name,
+          method: c.method,
           url: c.url,
           environmentId: c.environmentId,
           apiId: c.apiId,
@@ -514,6 +552,48 @@ export class MetricQueryService {
     return combined;
   }
 
+
+  private computeBucketMetric(
+    metricId: string,
+    b: { total: number; success: number; failed: number; timeouts: number; latencies: number[]; sizeSum: number },
+  ): number | null {
+    b.latencies.sort((a, c) => a - c);
+    switch (metricId) {
+      case 'availability':
+      case 'success_rate':
+        return b.total > 0 ? Number(((b.success / b.total) * 100).toFixed(2)) : null;
+      case 'error_rate':
+        return b.total > 0 ? Number(((b.failed / b.total) * 100).toFixed(2)) : null;
+      case 'average_latency':
+        return b.latencies.length > 0
+          ? Math.round(b.latencies.reduce((x, y) => x + y, 0) / b.latencies.length)
+          : null;
+      case 'p50_latency':
+        return this.calculatePercentile(b.latencies, 50);
+      case 'p90_latency':
+        return this.calculatePercentile(b.latencies, 90);
+      case 'p95_latency':
+        return this.calculatePercentile(b.latencies, 95);
+      case 'p99_latency':
+        return this.calculatePercentile(b.latencies, 99);
+      case 'min_latency':
+        return b.latencies.length > 0 ? b.latencies[0] : null;
+      case 'max_latency':
+        return b.latencies.length > 0 ? b.latencies[b.latencies.length - 1] : null;
+      case 'request_count':
+        return b.total;
+      case 'failure_count':
+        return b.failed;
+      case 'timeout_count':
+        return b.timeouts;
+      case 'response_size':
+        return b.total > 0 ? Math.round(b.sizeSum / b.total) : null;
+      default:
+        return b.latencies.length > 0
+          ? Math.round(b.latencies.reduce((x, y) => x + y, 0) / b.latencies.length)
+          : null;
+    }
+  }
 
   /**
    * Intelligently derives time-bucket durations from the requested time window:
