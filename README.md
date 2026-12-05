@@ -1,349 +1,181 @@
-# 🛡️ API Sentinel
+# API Sentinel
 
-> **Next-Generation API Observability, Automated Health Probing, Incident Management & Distributed Load Testing Platform.**
+**Know when your APIs slow down, break their contracts, or go offline—before your users do.**
 
-API Sentinel is an enterprise-grade API monitoring and reliability platform built for engineering teams. It continuously tracks API endpoints across multiple environments, detects regressions in real-time, alerts on latency degradation and schema deviations, executes distributed load tests, and provides an interactive API playground.
-
----
-
-## 📑 Table of Contents
-
-- [Architecture Overview](#-architecture-overview)
-- [Key Features](#-key-features)
-- [Tech Stack](#-tech-stack)
-- [Prerequisites](#-prerequisites)
-- [Quick Start: Run Locally](#-quick-start-run-locally)
-  - [1. Start Infrastructure via Docker](#1-start-infrastructure-via-docker)
-  - [2. Configure & Start Backend](#2-configure--start-backend)
-  - [3. Configure & Start Frontend](#3-configure--start-frontend)
-  - [4. (Optional) Start Demo Target API](#4-optional-start-demo-target-api)
-- [Default Ports & Access URLs](#-default-ports--access-urls)
-- [Environment Variables Guide](#-environment-variables-guide)
-- [Running Test Suites](#-running-test-suites)
-- [Project Directory Structure](#-project-directory-structure)
-- [Troubleshooting & FAQs](#-troubleshooting--faqs)
+API Sentinel is an end-to-end API observability, reliability, and testing platform. Instead of juggling separate tools for uptime checks, latency dashboards, schema validation, incident tracking, and load testing, engineering teams get a single workspace to monitor every service from development through production.
 
 ---
 
-## 🏛 Architecture Overview
+## How API Sentinel Works (End-to-End Flow)
 
-API Sentinel uses an asynchronous, queue-driven architecture:
-
-```text
-┌─────────────────┐       ┌─────────────────┐       ┌─────────────────┐
-│ React 19 Client │ <---> │  NestJS Backend │ <---> │  PostgreSQL 16  │
-│  (Vite + TS)    │ :5174 │  REST API :3001 │ :5433 │  (Prisma ORM)   │
-└─────────────────┘       └────────┬────────┘       └─────────────────┘
-                                   │
-                           ┌───────┴───────┐
-                           │  Redis Queue  │ :6380
-                           │   (BullMQ)    │
-                           └───────┬───────┘
-                                   │
-              ┌────────────────────┼────────────────────┐
-              ▼                    ▼                    ▼
-     ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐
-     │ Monitor Worker  │  │ Alert Worker    │  │ LoadTest Worker │
-     │ (Probes APIs)   │  │ (Evaluates SLA) │  │ (k6 Executions) │
-     └────────┬────────┘  └────────┬────────┘  └─────────────────┘
-              │                    │
-              ▼                    ▼
-     ┌─────────────────┐  ┌─────────────────┐
-     │  Target APIs    │  │ Notifications   │
-     │ (GET..OPTIONS)  │  │ (Mailpit/Resend)│
-     └─────────────────┘  └─────────────────┘
+```mermaid
+flowchart LR
+    A["Register API & Environments"] --> B["Configure Endpoint Monitors"]
+    B --> C["Automated Scheduled Probes"]
+    C --> D["Health & Schema Evaluation"]
+    D --> E["Live Health Dashboard & Metrics"]
+    D --> F["Alert Rules & Incident Correlation"]
+    F --> G["Email / Slack / Webhook Notifications"]
+    A --> H["API Tester & Load Testing"]
 ```
 
 ---
 
-## ✨ Key Features
+## Why Teams Use API Sentinel
 
-- **Full-Spectrum HTTP Probing**: Monitor endpoints with **any** standard HTTP method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`), custom headers, query parameters, timeouts, and body payloads.
-- **Asynchronous Scheduling & BullMQ Workers**: Scalable queue-based execution decoupling probe triggers from network delays.
-- **Telemetry & Percentile Analytics**: Calculates real-time latency percentiles (`p50`, `p90`, `p95`, `p99`), uptime ratios, and payload distributions.
-- **Automated Incident Lifecycle**: Detects outages, tracks consecutive failure rules, opens incidents automatically, and resolves them when endpoints recover.
-- **Multi-Channel Notifications**:
-  - **Local Development**: Built-in Mailpit server intercepts all emails with a web preview.
-  - **Production Ready**: Supports Resend (HTTP API) and direct SMTP / Gmail with app passwords.
-  - **Webhooks**: Sign payloads with HMAC-SHA256 for external integrations.
-- **Distributed Load Testing**: Built-in k6 integration for simulating high-concurrency traffic and generating detailed latency profiles.
-- **Interactive API Playground**: In-browser API client for instant test requests and debugging.
+- **Spot issues in seconds, not after support tickets arrive**: Continuous synthetic probes check your endpoints on your schedule and surface real-time `HEALTHY`, `DEGRADED`, `DOWN`, and `UNKNOWN` states—never assuming an unmonitored API is healthy.
+- **Catch silent breakages (`HTTP 200` with broken payloads)**: Automatic contract monitoring detects missing fields, type changes, and breaking response shifts even when status codes look normal.
+- **Pinpoint *which* endpoint or environment is struggling**: Drill down from organization-wide endpoint health into a single API, compare `Development`, `Staging`, `UAT`, and `Production` side by side, or overlay multiple monitors on one color-coded graph.
+- **Turn noise into actionable incidents**: Alert rules, cooldowns, and automated incident timelines group recurring failures into clear `OPEN → ACKNOWLEDGED → RESOLVED` workflows routed to Email, Slack, or Webhooks.
+- **Test before you ship**: Debug endpoints in the built-in API Tester (with `cURL` import) and validate capacity with on-demand load tests from the same platform.
 
 ---
 
-## 🛠 Tech Stack
+## Key Features & How They Deliver Value
 
-| Component | Technologies |
-| :--- | :--- |
-| **Backend** | NestJS 10, TypeScript, Prisma ORM, BullMQ, Express, RxJS, Nodemailer, Resend SDK |
-| **Frontend** | React 19, Vite 8, TypeScript, TailwindCSS v4, shadcn/ui, HugeIcons, Base UI |
-| **Database & Cache** | PostgreSQL 16 (isolated port `5433`), Redis 7 (isolated port `6380`) |
-| **Email Sandbox** | Mailpit (SMTP `1025`, Web UI `8025`) |
-| **Load Engine** | k6 (Grafana) |
+### 1. Application Health Dashboard & API Drill-Down
+
+Navigate seamlessly from high-level system health down to individual endpoint executions and configuration:
+
+```mermaid
+flowchart TD
+    Home["Application Health Overview (/dashboard)"] --> Cards["Clickable Summary Cards"]
+    Home --> Table["API Health Overview Table"]
+    Cards -->|"Total / Healthy / Issues"| Dir["API Directory (/monitoring/apis?status=...)"]
+    Cards -->|"Active Incidents"| IncPage["Incidents Workspace (/incidents)"]
+    Table -->|"Click Any Row"| ApiDash["Individual API Dashboard (/monitoring/apis/:apiId)"]
+    Dir --> ApiDash
+    ApiDash --> T1["Overview: Availability, P50/P95/P99, History"]
+    ApiDash --> T2["Endpoints: Live Status + Slide-Over Probe Drawer"]
+    ApiDash --> T3["Monitors: Intervals, Auth, Next Run, Pause/Run"]
+    ApiDash --> T4["Metrics: 1h / 6h / 24h / 7d / 30d Charts"]
+    ApiDash --> T5["Incidents: Correlated Outages & Alert Events"]
+    ApiDash --> T6["Settings: API, Environments, Auth & Headers"]
+```
+
+- **At-a-Glance Health Summary**: Track **Total Endpoints**, **Healthy Endpoints**, **Issues / Degraded**, and **Active Incidents** from live execution data, with one-click filtering into affected services.
+- **Service vs. Endpoint Clarity**: See both the individual endpoint status (`GET /checkout`, `POST /orders`) and the aggregated health of its parent service (`SVC: HEALTHY | DEGRADED | DOWN | UNKNOWN`), so a partial outage on one route never hides behind healthy `/health` checks.
 
 ---
 
-## 📋 Prerequisites
+### 2. Health Evaluation & Service Aggregation
 
-Before running locally, ensure you have installed:
+Every endpoint is evaluated over a sliding window of its last 20 executions, and service-level health is deterministically rolled up across all monitored endpoints:
 
-- **Node.js**: `v20.x` or `v24.x` (LTS recommended)
-- **Docker & Docker Compose**: For PostgreSQL, Redis, and Mailpit
-- **pnpm** (or `npm`): For frontend dependencies (`npm install -g pnpm`)
-- *(Optional)* **k6**: Required only if executing local load tests ([k6 Installation Guide](https://k6.io/docs/get-started/installation/))
+```mermaid
+flowchart TD
+    Checks["Last 20 Endpoint Executions"] --> HasHistory{"Any Valid Checks?"}
+    HasHistory -->|No| Unknown["UNKNOWN (Never Treated as Healthy)"]
+    HasHistory -->|Yes| DownCheck{"3+ Consecutive Failures OR Availability Below 70%?"}
+    DownCheck -->|Yes| EpDown["Endpoint: DOWN"]
+    DownCheck -->|No| DegCheck{"Breaking Schema Drift OR 1-2 Failures OR Latency Above 1000ms OR Availability Below 95%?"}
+    DegCheck -->|Yes| EpDeg["Endpoint: DEGRADED"]
+    DegCheck -->|No| EpHealthy["Endpoint: HEALTHY"]
 
----
+    EpDown --> Agg["Service-Level Aggregation"]
+    EpDeg --> Agg
+    EpHealthy --> Agg
 
-## 🚀 Quick Start: Run Locally
-
-### 1. Start Infrastructure via Docker
-
-Start PostgreSQL, Redis, and Mailpit containers in detached mode:
-
-```bash
-docker compose up -d
-```
-
-Verify containers are healthy:
-```bash
-docker compose ps
-```
-
----
-
-### 2. Configure & Start Backend
-
-Navigate to the `backend/` directory:
-
-```bash
-cd backend
-```
-
-Create your local environment file:
-
-```bash
-cp .env.example .env
-```
-
-Install dependencies:
-
-```bash
-npm install
-```
-
-Generate Prisma client and push/deploy database schema:
-
-```bash
-npx prisma generate
-npx prisma db push
-```
-
-Start the backend development server:
-
-```bash
-npm run start:dev
-```
-
-The backend is now live at **`http://localhost:3001`** (API prefix: `/api/v1`).
-
----
-
-### 3. Configure & Start Frontend
-
-Open a new terminal tab and navigate to `frontend/`:
-
-```bash
-cd frontend
-```
-
-Install dependencies:
-
-```bash
-pnpm install
-# or: npm install
-```
-
-Start the Vite development server:
-
-```bash
-pnpm dev
-# or: npm run dev
-```
-
-The frontend is now accessible at **`http://localhost:5174`** with automatic API proxying to `http://localhost:3001`.
-
----
-
-### 4. (Optional) Start Demo Target API
-
-API Sentinel includes a lightweight mock server with healthy, slow, failing, and schema-varying endpoints for testing:
-
-Open a new terminal tab:
-
-```bash
-cd demo-api
-node server.js
-```
-
-This mock API runs on **`http://localhost:4000`** and provides:
-- `GET /healthy` — 200 OK
-- `GET /slow?delay=1500` — Simulated latency
-- `GET /error` — 500 Internal Server Error
-- `GET /schema-change?v=1|2` — Schema evolution validation
-
----
-
-## 🌐 Default Ports & Access URLs
-
-| Service | Address | Description |
-| :--- | :--- | :--- |
-| **Frontend Web App** | [http://localhost:5174](http://localhost:5174) | Sentinel Dashboard & UI |
-| **Backend REST API** | [http://localhost:3001/api/v1](http://localhost:3001/api/v1) | NestJS API Server |
-| **Grafana Studio & Metrics** | [http://localhost:3002](http://localhost:3002) | Observability dashboards & SQL metrics |
-| **PostgreSQL Database** | `localhost:5433` | Database (`sentinel_db`, user: `sentinel`) |
-| **Redis Queue** | `localhost:6380` | BullMQ worker broker |
-| **Mailpit Web UI** | [http://localhost:8025](http://localhost:8025) | View test alert emails locally |
-| **Mailpit SMTP** | `localhost:1025` | Local SMTP capture server |
-| **Demo Target API** | [http://localhost:4000](http://localhost:4000) | Mock API for testing probes |
-
-> **Note on Port Isolation**: PostgreSQL uses port **`5433`** and Redis uses port **`6380`** so Sentinel will never conflict with any existing system-wide Postgres (5432) or Redis (6379) services you have installed.
-
----
-
-## ⚙️ Environment Variables Guide
-
-The backend `.env` file supports the following configurations:
-
-```env
-# Database
-DATABASE_URL="postgresql://sentinel:sentinel_password@localhost:5433/sentinel_db?schema=public"
-
-# Redis
-REDIS_HOST="localhost"
-REDIS_PORT=6380
-
-# Server
-PORT=3001
-
-# Worker Concurrency
-MONITOR_WORKER_CONCURRENCY=10
-ALERT_WORKER_CONCURRENCY=5
-
-# Email Delivery (Local Sandbox via Mailpit)
-EMAIL_PROVIDER="smtp"
-EMAIL_HOST="localhost"
-EMAIL_PORT=1025
-EMAIL_SECURE=false
-EMAIL_FROM="sentinel@localhost"
-
-# Email Delivery (Alternative: Production via Resend)
-# EMAIL_PROVIDER="resend"
-# RESEND_API_KEY="re_xxxxxxxxxxxx"
-# EMAIL_FROM="onboarding@resend.dev"
-
-# Email Delivery (Alternative: Production via Gmail SMTP)
-# EMAIL_PROVIDER="smtp"
-# EMAIL_HOST="smtp.gmail.com"
-# EMAIL_PORT=587
-# EMAIL_USER="your-email@gmail.com"
-# EMAIL_PASSWORD="your-google-app-password"
-# EMAIL_FROM="your-email@gmail.com"
-
-# API Tester Security
-API_TEST_MAX_TIMEOUT_MS=30000
-API_TEST_MAX_RESPONSE_SIZE=10485760
-API_TESTER_ALLOW_PRIVATE_IPS=true
-
-# Load Testing Limits (k6)
-LOAD_TEST_MAX_VUS=500
-LOAD_TEST_MAX_DURATION=3600
-LOAD_TEST_MAX_REQUESTS=1000000
-LOAD_TEST_WORKER_CONCURRENCY=2
+    Agg -->|"All Evaluated Endpoints DOWN"| SvcDown["SVC: DOWN"]
+    Agg -->|"Any Endpoint DOWN or DEGRADED"| SvcDeg["SVC: DEGRADED"]
+    Agg -->|"All Evaluated Endpoints HEALTHY"| SvcHealthy["SVC: HEALTHY"]
+    Agg -->|"No Endpoints Have History"| SvcUnknown["SVC: UNKNOWN"]
 ```
 
 ---
 
-## 🧪 Running Test Suites
+### 3. Multi-Monitor Comparison Dashboards
 
-You can execute end-to-end verification and integration test suites directly from the project root:
+- **Custom Dashboards (`/dashboards`)**: Create project-scoped dashboards with resizable stat, gauge, bar, table, and time-series widgets.
+- **Side-by-Side Monitor Comparison**: When viewing all APIs or all monitors, time-series charts plot each monitor in its own distinct color with a numbered index legend (`#1`, `#2`, `#3`, ...)—hover to highlight a monitor, or click to isolate it.
+- **API & Monitor Index Bars**: Filter the entire dashboard to a specific API, environment, or individual monitor with one click, across `5m` to `30d` time windows.
 
-```bash
-# Run full vertical slice verification (projects, APIs, monitors, executions)
-npm run test:verify
+---
 
-# Run complete demo flow (healthy, slow, error, schema drift, recovery)
-npm run test:demo
+### 4. API Reliability Score (0–100)
 
-# Run monitor execution and scheduler tests
-npm run test:monitors
+Distills complex telemetry into a single **0–100 score and grade** (`EXCELLENT` to `CRITICAL`) so teams can track reliability trends and compare environments objectively:
 
-# Run percentile metrics aggregation tests
-npm run test:metrics
-
-# Run alert rules and evaluation tests
-npm run test:alerts
-
-# Run incident lifecycle and resolution tests
-npm run test:incidents
+```mermaid
+flowchart LR
+    Avail["Availability (35%)"] --> Score["Composite Reliability Score (0-100)"]
+    Err["Error Rate (25%)"] --> Score
+    Lat["Response Latency (20%)"] --> Score
+    Stab["Latency Stability / Jitter (10%)"] --> Score
+    Schema["Schema Stability (10%)"] --> Score
+    Score --> Grade["Grade: EXCELLENT / GOOD / FAIR / POOR / CRITICAL"]
 ```
 
 ---
 
-## 📁 Project Directory Structure
+### 5. Schema & Contract Drift Detection
 
-```text
-SentinelProject/
-├── backend/                   # NestJS Backend Application
-│   ├── prisma/                # Database schema & migrations
-│   ├── src/
-│   │   ├── alert-rules/       # Alerting evaluation & rules worker
-│   │   ├── api-tester/        # Interactive API execution & playground
-│   │   ├── apis/              # Registered APIs & endpoints
-│   │   ├── environments/      # Environment targets (dev, staging, prod)
-│   │   ├── incidents/         # Incident detection & lifecycle
-│   │   ├── load-tests/        # k6 load testing execution & workers
-│   │   ├── metrics/           # Telemetry, aggregation & percentiles
-│   │   ├── monitors/          # Probing workers & scheduler
-│   │   ├── notifications/     # Email (SMTP, Resend) & Webhooks
-│   │   ├── projects/          # Workspace & project management
-│   │   └── queue/             # BullMQ Redis configuration
-│   └── package.json
-├── frontend/                  # React 19 + Vite Frontend Application
-│   ├── src/
-│   │   ├── components/        # UI components & charts
-│   │   ├── hooks/             # Custom state hooks
-│   │   └── pages/             # Dashboard, Monitors, Alerts, Load Testing
-│   └── package.json
-├── demo-api/                  # Standalone mock API server for probe testing
-│   └── server.js
-├── docker-compose.yml         # Local Docker infrastructure (Postgres, Redis, Mailpit)
-├── test-verification.js       # End-to-end automated verification script
-├── package.json               # Root monorepo script runner
-└── README.md                  # Project documentation
-```
+- **Baseline Versioning**: Capture response schemas automatically or approve a baseline version per endpoint and environment.
+- **Breaking Change Alerts**: Detect removed fields, missing required properties, type changes, and structural shifts—immediately flagging affected endpoints as `DEGRADED` even when they return `HTTP 200 OK`.
 
 ---
 
-## ❓ Troubleshooting & FAQs
+### 6. Alerting, Routing & Incident Lifecycle
 
-### Port Already In Use
-- **Postgres (5433) or Redis (6380)**: Run `docker compose ps` to verify container status. If needed, restart with `docker compose down && docker compose up -d`.
-- **Frontend (5174)**: If port 5174 is busy, Vite will automatically select the next available port (e.g., 5175). Check your terminal output.
-- **Backend (3001)**: Check if another instance is running via `lsof -i :3001` or change `PORT=3002` in `backend/.env`.
+```mermaid
+stateDiagram-v2
+    [*] --> NORMAL
+    NORMAL --> PENDING: Threshold breached
+    PENDING --> FIRING: Breached for duration
+    PENDING --> NORMAL: Metric recovers
+    FIRING --> RESOLVED: Condition clears
+    RESOLVED --> NORMAL: Cooldown complete
 
-### Prisma Schema Changes
-If you modify `backend/prisma/schema.prisma`:
-```bash
-cd backend
-npx prisma generate
-npx prisma db push
+    state "Incident Lifecycle" as Inc {
+        OPEN --> ACKNOWLEDGED: Team acknowledges
+        ACKNOWLEDGED --> INC_RESOLVED: Issue fixed or auto-resolved
+        OPEN --> INC_RESOLVED: Auto-recovery
+    }
 ```
 
-### Viewing Emails Locally
-When `EMAIL_PROVIDER="smtp"` with `EMAIL_HOST="localhost"` and `EMAIL_PORT=1025`, all notification and alert emails are captured locally. Open **[http://localhost:8025](http://localhost:8025)** in your browser to view them in the Mailpit inbox without needing any real email credentials.
+- **Flexible Alert Rules**: Trigger alerts on error rate, `P95` latency, availability, consecutive failures, reliability score, or schema changes with configurable evaluation intervals and cooldowns.
+- **Notification Routing**: Deliver alerts to **Email** (Gmail SMTP / Resend), **Slack**, or **HMAC-SHA256 signed Webhooks** via contact points, routing policies, and maintenance silences—with full delivery history.
+- **Incident Management**: Correlate firing alerts into incidents with complete event timelines, duration tracking, and `Acknowledge` / `Resolve` actions.
 
 ---
 
-## 📄 License
+### 7. Built-In API Tester & Load Testing
 
-This project is licensed under the UNLICENSED / Private license.
+- **Interactive API Tester (`/api-tester`)**: Send ad-hoc requests, inspect response headers/timings/assertions, import `cURL` commands, and organize saved requests into project collections.
+- **Load Testing (`/load-tests`)**: Run duration-based or request-count load tests directly against any registered API and environment to measure throughput, error rates, and tail latency (`P95`/`P99`) under stress.
+
+---
+
+### 8. Organizations, Projects & Access Control
+
+- Isolate teams and services using **Organizations** and **Projects**, with role-based permissions (`Owner`, `Admin`, `Member`, `Viewer`).
+- Deleting a project cleanly cascade-deletes all project-scoped APIs, environments, monitors, dashboards, and alert rules while unscheduling active background jobs.
+
+---
+
+## Quick Start (Local)
+
+1. **Start infrastructure** (database and job queue):
+   ```bash
+   docker compose up -d
+   ```
+
+2. **Start the backend** (configure `DATABASE_URL`, `REDIS_HOST`/`REDIS_URL`, and your Gmail SMTP or Resend email credentials in `backend/.env`):
+   ```bash
+   cd backend
+   cp .env.example .env
+   npm install
+   npx prisma generate && npx prisma db push
+   npm run start:dev
+   ```
+
+3. **Start the frontend**:
+   ```bash
+   cd frontend
+   pnpm install
+   pnpm dev
+   ```
+
+4. **Open the app**:
+   - **API Sentinel Web App**: `http://localhost:5174`
+   - **Optional Demo Target API** (`cd demo-api && node server.js`): `http://localhost:4000`

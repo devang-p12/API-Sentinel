@@ -37,11 +37,22 @@ import {
           redisUrl = redisUrl.replace(/^["']|["']$/g, '').trim();
           redisUrl = redisUrl.replace(/^REDIS_URL\s*=\s*/i, '').trim();
 
+          // Extract URL if someone pasted a full `redis-cli ... -u redis(s)://...` command
+          const cliUrlMatch = redisUrl.match(/(rediss?:\/\/\S+)/i);
+          if (cliUrlMatch) {
+            redisUrl = cliUrlMatch[1].replace(/^["']|["']$/g, '');
+          }
+
           // If someone pasted the https:// URL into REDIS_URL and also provided the token
           if (redisUrl.startsWith('https://') && process.env.UPSTASH_REDIS_REST_TOKEN) {
             const host = redisUrl.replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
             const token = process.env.UPSTASH_REDIS_REST_TOKEN.trim().replace(/^["']|["']$/g, '');
             redisUrl = `rediss://default:${token}@${host}:6379`;
+          }
+
+          // Upstash hosts always require TLS (rediss://)
+          if (redisUrl.startsWith('redis://') && redisUrl.includes('upstash.io')) {
+            redisUrl = redisUrl.replace(/^redis:\/\//i, 'rediss://');
           }
         }
 
@@ -63,10 +74,19 @@ import {
         }
 
         if (redisUrl && (redisUrl.startsWith('redis://') || redisUrl.startsWith('rediss://'))) {
+          try {
+            const parsed = new URL(redisUrl);
+            console.log(
+              `[Redis] Connecting via REDIS_URL to ${parsed.protocol}//${parsed.hostname}:${parsed.port || 6379} (tls=${isTls})`,
+            );
+          } catch {
+            console.log(`[Redis] Connecting via REDIS_URL (tls=${isTls})`);
+          }
           client = new Redis(redisUrl, commonOptions);
         } else {
           const host = process.env.REDIS_HOST || 'localhost';
           const port = parseInt(process.env.REDIS_PORT || '6380', 10);
+          console.log(`[Redis] Connecting via host/port to ${host}:${port} (no REDIS_URL detected)`);
           client = new Redis({
             host,
             port,
